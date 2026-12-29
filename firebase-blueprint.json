@@ -1,0 +1,389 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Marker document granting admin permissions to a Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the owner or an admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "display_name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "avatar_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "wallet_address": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "auth_method": {
+          "type": "string",
+          "enum": ["google", "email", "wallet"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "auth_method", "createdAt", "updatedAt"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Non-PII global app availability flag and admin notice banner.",
+      "type": "object",
+      "properties": {
+        "all_tools_enabled": {
+          "type": "boolean"
+        },
+        "notice_message": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["all_tools_enabled", "notice_message", "updatedAt"]
+    },
+    "ClaimGroup": {
+      "title": "ClaimGroup",
+      "description": "Owner-scoped daily claim group configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "network": {
+          "type": "string",
+          "enum": ["celo", "xdc", "base"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "start_hour_bd": {
+          "type": "integer"
+        },
+        "start_minute_bd": {
+          "type": "integer"
+        },
+        "retry_wait_minutes": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "network", "enabled", "createdAt", "updatedAt"]
+    },
+    "ClaimWallet": {
+      "title": "ClaimWallet",
+      "description": "Owner-scoped wallet address tracked inside a claim group.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wallet_address": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "groupId", "wallet_address", "createdAt"]
+    },
+    "ClaimBatch": {
+      "title": "ClaimBatch",
+      "description": "Owner-scoped claim batch summary record for Account and Claim History.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batch_name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "network": {
+          "type": "string",
+          "enum": ["celo", "xdc", "base"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "completed", "failed", "cancelled"]
+        },
+        "total": {
+          "type": "integer"
+        },
+        "done": {
+          "type": "integer"
+        },
+        "failed": {
+          "type": "integer"
+        },
+        "needs_gas": {
+          "type": "integer"
+        },
+        "failed_with_keys": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "batch_name",
+        "network",
+        "status",
+        "total",
+        "done",
+        "failed",
+        "needs_gas",
+        "failed_with_keys",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClaimRun": {
+      "title": "ClaimRun",
+      "description": "Owner-scoped daily claim execution summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["pending", "claiming", "preparing_retry", "completed", "paused", "failed"]
+        },
+        "final_failed": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "groupId", "phase", "final_failed", "createdAt", "updatedAt"]
+    },
+    "SweepJob": {
+      "title": "SweepJob",
+      "description": "Owner-scoped batch send or sweep job summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "network": {
+          "type": "string",
+          "enum": ["celo", "xdc", "base"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "completed", "failed", "cancelled"]
+        },
+        "total": {
+          "type": "integer"
+        },
+        "done": {
+          "type": "integer"
+        },
+        "failed": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "network", "status", "total", "done", "failed", "createdAt", "updatedAt"]
+    },
+    "GasLoadJob": {
+      "title": "GasLoadJob",
+      "description": "Owner-scoped persistent gas loader batch record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batch_name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "network": {
+          "type": "string",
+          "enum": ["celo", "xdc", "fuse", "base"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "completed"]
+        },
+        "total": { "type": "integer" },
+        "done": { "type": "integer" },
+        "failed": { "type": "integer" },
+        "delay_ms": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "batch_name", "network", "status", "total", "done", "failed", "delay_ms", "createdAt", "updatedAt"]
+    },
+    "GasLoadWallet": {
+      "title": "GasLoadWallet",
+      "description": "Owner-scoped wallet row belonging to a gas loader batch, with optional AES-256-GCM encrypted key for failed-key recovery.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wallet_address": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "processing", "success", "failed"]
+        },
+        "tx_hash": { "type": "string", "maxLength": 120 },
+        "error_message": { "type": "string", "maxLength": 1000 },
+        "retried": { "type": "boolean" },
+        "encrypted_key": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "jobId", "wallet_address", "status", "retried", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role marker documents checked by security rules."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Public non-PII settings document (`settings/public`)."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles accessible only by owner or admin."
+    },
+    "/daily_claim_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ClaimGroup" },
+      "description": "Owner-scoped daily claim groups."
+    },
+    "/daily_claim_groups/{groupId}/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/ClaimWallet" },
+      "description": "Wallets belonging to a specific daily claim group."
+    },
+    "/gd_claim_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/ClaimBatch" },
+      "description": "Owner-scoped claim batch records."
+    },
+    "/daily_claim_runs/{runId}": {
+      "schema": { "$ref": "#/entities/ClaimRun" },
+      "description": "Owner-scoped daily claim run summaries."
+    },
+    "/celo_sweep_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/SweepJob" },
+      "description": "Owner-scoped sweep and batch job records."
+    },
+    "/gas_load_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/GasLoadJob" },
+      "description": "Owner-scoped persistent gas loader jobs."
+    },
+    "/gas_load_jobs/{jobId}/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/GasLoadWallet" },
+      "description": "Wallets belonging to a persistent gas loader job."
+    }
+  }
+}

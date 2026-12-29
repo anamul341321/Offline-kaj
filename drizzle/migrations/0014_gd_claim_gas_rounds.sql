@@ -1,0 +1,1 @@
+ALTER TABLE public.gd_claim_jobs ADD COLUMN IF NOT EXISTS gas_rounds integer NOT NULL DEFAULT 0;

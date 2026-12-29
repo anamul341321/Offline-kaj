@@ -1,0 +1,4 @@
+# Base ETH collection worker
+- Base ETH collection uses a separate owner-only encrypted queue with exact wei amounts, 100-key idempotent uploads, a per-minute new-wallet cap and the unsent-wallet retry budget both enforced in reserve_base_eth (the worker only sees a give-up signal), active-only short-interval callbacks, and persisted signed-hash recovery; this preserves existing gas/claim workers and prevents duplicate native transfers.
+- Quote fee, gas and L1 data fee once per wave with baseEthFees, never ethers getFeeData: its silent 1 gwei tip fallback makes funded wallets fail as short of balance on Base's tiny fees.
+- Try the proven nodes first and the others only as fallbacks, with short timeouts and no in-library 429 retries; only real wallet or contract answers (including "nonce already used") stop the fallback, so a busy node never fails or re-sends a wallet.

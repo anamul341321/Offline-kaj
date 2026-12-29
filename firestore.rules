@@ -1,0 +1,421 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'ebbedevbfdbddb@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBoundedInt(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidNetwork(net) {
+      return net is string && net in ['celo', 'xdc', 'base'];
+    }
+
+    function isTerminalBatchStatus(status) {
+      return status in ['completed', 'failed', 'cancelled'];
+    }
+
+    function isTerminalRunPhase(phase) {
+      return phase in ['completed', 'failed'];
+    }
+
+    function isTerminalSweepStatus(status) {
+      return status in ['completed', 'failed', 'cancelled'];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidProfile(data, ownerId) {
+      return data.keys().hasAll(['ownerId', 'auth_method', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'display_name', 'email', 'avatar_url', 'wallet_address', 'auth_method', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == ownerId
+        && data.auth_method is string && data.auth_method in ['google', 'email', 'wallet']
+        && isOptionalBoundedString(data, 'display_name', 120)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'avatar_url', 500)
+        && isOptionalBoundedString(data, 'wallet_address', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll(['all_tools_enabled', 'notice_message', 'updatedAt'])
+        && data.keys().hasOnly(['all_tools_enabled', 'notice_message', 'updatedAt'])
+        && data.all_tools_enabled is bool
+        && data.notice_message is string && data.notice_message.size() <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaimGroup(data, expectedOwner) {
+      return data.keys().hasAll(['ownerId', 'name', 'network', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'network', 'enabled', 'start_hour_bd', 'start_minute_bd', 'retry_wait_minutes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && isValidNetwork(data.network)
+        && data.enabled is bool
+        && isOptionalBoundedInt(data, 'start_hour_bd', 0, 23)
+        && isOptionalBoundedInt(data, 'start_minute_bd', 0, 59)
+        && isOptionalBoundedInt(data, 'retry_wait_minutes', 0, 1440)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaimWallet(data, expectedOwner, expectedGroupId) {
+      return data.keys().hasAll(['ownerId', 'groupId', 'wallet_address', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'groupId', 'wallet_address', 'label', 'createdAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.groupId is string && isValidId(data.groupId) && data.groupId == expectedGroupId
+        && data.wallet_address is string && data.wallet_address.size() > 0 && data.wallet_address.size() <= 64
+        && isOptionalBoundedString(data, 'label', 100)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClaimBatch(data, expectedOwner) {
+      return data.keys().hasAll(['ownerId', 'batch_name', 'network', 'status', 'total', 'done', 'failed', 'needs_gas', 'failed_with_keys', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'batch_name', 'network', 'status', 'total', 'done', 'failed', 'needs_gas', 'failed_with_keys', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.batch_name is string && data.batch_name.size() > 0 && data.batch_name.size() <= 120
+        && data.network is string && data.network in ['celo', 'xdc', 'fuse', 'base']
+        && data.status is string && data.status in ['pending', 'running', 'completed', 'failed', 'cancelled']
+        && data.total is int && data.total >= 0 && data.total <= 1000000
+        && data.done is int && data.done >= 0 && data.done <= 1000000
+        && data.failed is int && data.failed >= 0 && data.failed <= 1000000
+        && data.needs_gas is int && data.needs_gas >= 0 && data.needs_gas <= 1000000
+        && data.failed_with_keys is int && data.failed_with_keys >= 0 && data.failed_with_keys <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaimRun(data, expectedOwner) {
+      return data.keys().hasAll(['ownerId', 'groupId', 'phase', 'final_failed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'groupId', 'phase', 'final_failed', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.groupId is string && isValidId(data.groupId)
+        && data.phase is string && data.phase in ['pending', 'claiming', 'preparing_retry', 'completed', 'paused', 'failed']
+        && data.final_failed is int && data.final_failed >= 0 && data.final_failed <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSweepJob(data, expectedOwner) {
+      return data.keys().hasAll(['ownerId', 'network', 'status', 'total', 'done', 'failed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'network', 'status', 'total', 'done', 'failed', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && isValidNetwork(data.network)
+        && data.status is string && data.status in ['pending', 'running', 'completed', 'failed', 'cancelled']
+        && data.total is int && data.total >= 0 && data.total <= 1000000
+        && data.done is int && data.done >= 0 && data.done <= 1000000
+        && data.failed is int && data.failed >= 0 && data.failed <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGasLoadJob(data, expectedOwner) {
+      return data.keys().hasAll(['ownerId', 'batch_name', 'network', 'status', 'total', 'done', 'failed', 'delay_ms', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'batch_name', 'network', 'status', 'total', 'done', 'failed', 'delay_ms', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.batch_name is string && data.batch_name.size() > 0 && data.batch_name.size() <= 80
+        && data.network is string && data.network in ['celo', 'xdc', 'fuse', 'base']
+        && data.status is string && data.status in ['pending', 'running', 'completed']
+        && data.total is int && data.total >= 0 && data.total <= 100000
+        && data.done is int && data.done >= 0 && data.done <= 100000
+        && data.failed is int && data.failed >= 0 && data.failed <= 100000
+        && data.delay_ms is int && data.delay_ms >= 0 && data.delay_ms <= 15000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGasLoadWallet(data, expectedOwner, expectedJobId) {
+      return data.keys().hasAll(['ownerId', 'jobId', 'wallet_address', 'status', 'retried', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'jobId', 'wallet_address', 'status', 'tx_hash', 'error_message', 'retried', 'encrypted_key', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == expectedOwner
+        && data.jobId is string && isValidId(data.jobId) && data.jobId == expectedJobId
+        && data.wallet_address is string && data.wallet_address.size() > 0 && data.wallet_address.size() <= 64
+        && data.status is string && data.status in ['pending', 'processing', 'success', 'failed']
+        && data.retried is bool
+        && isOptionalBoundedString(data, 'tx_hash', 120)
+        && isOptionalBoundedString(data, 'error_message', 1000)
+        && isOptionalBoundedString(data, 'encrypted_key', 512)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Admin marker docs: never client-writable
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Public non-PII settings (maintenance gate & notice banner)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'public';
+      allow create: if isAdmin()
+        && isValidId(settingId) && settingId == 'public'
+        && isValidPublicSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(settingId) && settingId == 'public'
+        && isValidPublicSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['all_tools_enabled', 'notice_message', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Private user profiles (PII isolated to owner or admin)
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isSignedIn()
+        && isValidProfile(incoming(), existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'email', 'avatar_url', 'wallet_address', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Owner-scoped daily claim groups
+    match /daily_claim_groups/{groupId} {
+      allow get: if isValidId(groupId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(groupId)
+        && isValidClaimGroup(incoming(), request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(groupId)
+        && isValidClaimGroup(incoming(), existing().ownerId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'network', 'enabled', 'start_hour_bd', 'start_minute_bd', 'retry_wait_minutes', 'updatedAt'])
+        );
+      allow delete: if isSignedIn() && isValidId(groupId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Master Gate subcollection: wallets inherit parent group ownership synchronously
+      match /wallets/{walletId} {
+        allow get: if isValidId(groupId) && isValidId(walletId) && isSignedIn() && (
+          get(/databases/$(database)/documents/daily_claim_groups/$(groupId)).data.ownerId == request.auth.uid || isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          existing().ownerId == request.auth.uid || isAdmin()
+        );
+        allow create: if isSignedIn()
+          && isValidId(groupId) && isValidId(walletId)
+          && isValidClaimWallet(incoming(), request.auth.uid, groupId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/daily_claim_groups/$(groupId))
+          && get(/databases/$(database)/documents/daily_claim_groups/$(groupId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(groupId) && isValidId(walletId)
+          && isValidClaimWallet(incoming(), existing().ownerId, groupId)
+          && (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/daily_claim_groups/$(groupId)).data.ownerId == request.auth.uid
+              && incoming().ownerId == existing().ownerId
+              && incoming().groupId == existing().groupId
+              && incoming().createdAt == existing().createdAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['label'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(walletId) && (
+          get(/databases/$(database)/documents/daily_claim_groups/$(groupId)).data.ownerId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    // Owner-scoped manual claim batch summaries
+    match /gd_claim_batches/{batchId} {
+      allow get: if isValidId(batchId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(batchId)
+        && isValidClaimBatch(incoming(), request.auth.uid)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(batchId)
+        && isValidClaimBatch(incoming(), existing().ownerId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && !isTerminalBatchStatus(existing().status)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['batch_name', 'status', 'done', 'failed', 'needs_gas', 'failed_with_keys', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Owner-scoped daily claim run summaries
+    match /daily_claim_runs/{runId} {
+      allow get: if isValidId(runId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(runId)
+        && isValidClaimRun(incoming(), request.auth.uid)
+        && incoming().phase == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/daily_claim_groups/$(incoming().groupId))
+        && get(/databases/$(database)/documents/daily_claim_groups/$(incoming().groupId)).data.ownerId == request.auth.uid;
+      allow update: if isSignedIn()
+        && isValidId(runId)
+        && isValidClaimRun(incoming(), existing().ownerId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && !isTerminalRunPhase(existing().phase)
+            && incoming().ownerId == existing().ownerId
+            && incoming().groupId == existing().groupId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'final_failed', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Owner-scoped sweep/batch job records
+    match /celo_sweep_jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(jobId)
+        && isValidSweepJob(incoming(), request.auth.uid)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(jobId)
+        && isValidSweepJob(incoming(), existing().ownerId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && !isTerminalSweepStatus(existing().status)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'done', 'failed', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Owner-scoped persistent gas loader jobs and wallets (encrypted keys only)
+    match /gas_load_jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(jobId)
+        && isValidGasLoadJob(incoming(), request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(jobId)
+        && isValidGasLoadJob(incoming(), existing().ownerId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'done', 'failed', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(jobId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /wallets/{walletId} {
+        allow get: if isValidId(jobId) && isValidId(walletId) && isSignedIn() && (
+          get(/databases/$(database)/documents/gas_load_jobs/$(jobId)).data.ownerId == request.auth.uid || isAdmin()
+        );
+        allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+        allow create: if isSignedIn()
+          && isValidId(jobId) && isValidId(walletId)
+          && isValidGasLoadWallet(incoming(), request.auth.uid, jobId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/gas_load_jobs/$(jobId))
+          && get(/databases/$(database)/documents/gas_load_jobs/$(jobId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(jobId) && isValidId(walletId)
+          && isValidGasLoadWallet(incoming(), existing().ownerId, jobId)
+          && (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/gas_load_jobs/$(jobId)).data.ownerId == request.auth.uid
+              && incoming().ownerId == existing().ownerId
+              && incoming().jobId == existing().jobId
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tx_hash', 'error_message', 'retried', 'encrypted_key', 'updatedAt'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(jobId) && isValidId(walletId) && (
+          get(/databases/$(database)/documents/gas_load_jobs/$(jobId)).data.ownerId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+INSERT INTO public.claim_app_deliveries(send_id,kind,owners) SELECT send_id,kind,array_agg(DISTINCT owner_user_id ORDER BY owner_user_id) FROM public.claim_app_sends GROUP BY send_id,kind ON CONFLICT DO NOTHING;

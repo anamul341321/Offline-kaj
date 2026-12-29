@@ -1,0 +1,2 @@
+ALTER TABLE public.gas_load_jobs DROP CONSTRAINT IF EXISTS gas_load_jobs_network_check;
+ALTER TABLE public.gas_load_jobs ADD CONSTRAINT gas_load_jobs_network_check CHECK (network IN ('celo','xdc','fuse','base'));

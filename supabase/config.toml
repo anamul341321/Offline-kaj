@@ -1,0 +1,35 @@
+project_id = "eggsmcumkhwomccnjlku"
+
+[functions.gd-claim-submit]
+verify_jwt = false
+
+[functions.gd-claim-status]
+verify_jwt = false
+
+[functions.gd-claim-worker]
+verify_jwt = false
+
+[functions.celo-balance-check]
+verify_jwt = false
+
+[functions.gd-bulk-send]
+verify_jwt = false
+
+[functions.siwe-nonce]
+verify_jwt = false
+
+[functions.siwe-verify]
+verify_jwt = false
+
+[functions.daily-claim-wallets]
+verify_jwt = false
+
+[functions.daily-claim-status]
+verify_jwt = false
+
+[functions.daily-claim-scheduler]
+verify_jwt = false
+
+[functions.daily-claim-worker]
+verify_jwt = false
+

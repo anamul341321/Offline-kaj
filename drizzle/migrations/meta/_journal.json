@@ -1,0 +1,300 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1793348418172,
+      "tag": "0000_private_owner_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1793349319025,
+      "tag": "0001_gd_collection_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793349495423,
+      "tag": "0002_gd_collection_bounded_scheduler",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1793349573819,
+      "tag": "0003_gd_collection_upload_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1793349620034,
+      "tag": "0004_gd_collection_stop_completion",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1793349953612,
+      "tag": "0005_gd_collection_parallel_200",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1793366764150,
+      "tag": "0006_claim_wallets_unlimited",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1793382793344,
+      "tag": "0007_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1793437651175,
+      "tag": "0008_gd_collection_owner_fair_fast",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1793437721062,
+      "tag": "0009_verify_collection_owner_quotas",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1793450187382,
+      "tag": "0010_celo_native_batch_send",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793450327608,
+      "tag": "0011_celo_batch_restrict_functions_fast_continue",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793450380805,
+      "tag": "0012_celo_batch_safe_column_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1794368796500,
+      "tag": "0013_gas_key_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1794562395283,
+      "tag": "0014_gd_claim_gas_rounds",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795068557654,
+      "tag": "0015_goodapp_secure_inbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795069269139,
+      "tag": "0016_claim_app_permitted_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795069428357,
+      "tag": "0017_claim_app_existing_send_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795073239658,
+      "tag": "0018_claim_app_same_slot_dedup",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795073689143,
+      "tag": "0019_claim_app_slot_wallet_dedup",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795073786202,
+      "tag": "0020_claim_app_reuse_matching_run",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795073899337,
+      "tag": "0021_claim_app_remote_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795107080556,
+      "tag": "0022_claim_app_today_true_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795425818060,
+      "tag": "0023_gd_claim_gas_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795425908072,
+      "tag": "0024_claim_app_today_gas_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796549961649,
+      "tag": "0025_manual_claim_chunked_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796714751777,
+      "tag": "0026_gas_jobs_allow_base",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796717188416,
+      "tag": "0027_base_eth_paced_collection",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796717232797,
+      "tag": "0028_base_eth_exact_amount_text",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796717316313,
+      "tag": "0029_base_eth_create_exact_batch",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796717669239,
+      "tag": "0030_service_only_collection_secrets",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796732514847,
+      "tag": "0031_base_eth_faster_and_patient_retries",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796732698530,
+      "tag": "0032_base_eth_use_burst_tolerant_node",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796732904211,
+      "tag": "0033_base_eth_two_wallets_per_callback",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796733102908,
+      "tag": "0034_base_eth_back_to_working_node",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796733332412,
+      "tag": "0035_base_eth_gentler_bursts_until_worker_update",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796734316018,
+      "tag": "0036_end_of_batch_retry_and_gas_retried",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796734420250,
+      "tag": "0037_gd_collection_end_of_batch_retry",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796736136215,
+      "tag": "0038_gas_already_delivered",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796736648563,
+      "tag": "0039_base_eth_bigger_waves",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796747609216,
+      "tag": "0040_add_temporary_gas_batch_priority",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797960306215,
+      "tag": "0041_gas_last_native_send",
+      "breakpoints": true
+    }
+  ]
+}

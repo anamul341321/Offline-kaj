@@ -1,0 +1,43 @@
+import { t as Link } from "./router-CcV7I86e.mjs";
+import { st as ArrowLeft } from "../_libs/lucide-react.mjs";
+import { U as require_jsx_runtime } from "../_libs/@radix-ui/react-alert-dialog+[...].mjs";
+// node_modules/.nitro/vite/services/ssr/assets/privacy-WpjKwL3t.js
+var import_jsx_runtime = require_jsx_runtime();
+function Privacy() {
+	return /* @__PURE__ */ import_jsx_runtime.jsx("main", {
+		className: "min-h-screen bg-background text-foreground p-5",
+		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			className: "max-w-3xl mx-auto space-y-8 py-4",
+			children: [
+				/* @__PURE__ */ import_jsx_runtime.jsxs(Link, {
+					to: "/",
+					className: "inline-flex items-center gap-2 text-primary",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx(ArrowLeft, { className: "h-4 w-4" }), "ড্যাশবোর্ডে ফিরুন"]
+				}),
+				/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+					className: "text-3xl font-bold",
+					children: "গোপনীয়তার নীতি"
+				}),
+				[
+					["অ্যাকাউন্টের তথ্য", "লগইনের জন্য অ্যাকাউন্টের পরিচয়, ইমেইল এবং আপনার দেওয়া পরিচিতি বা যুক্ত ওয়ালেটের তথ্য রাখা হয়।"],
+					["কাজের তথ্য ও ইতিহাস", "ব্যাচের নাম, ওয়ালেটের ঠিকানা, সময়, সফল বা ব্যর্থ ফলাফল এবং লেনদেনের নম্বর সেবা চালানোর জন্য রাখা হয়। প্রতিটি ব্যবহারকারী শুধু নিজের ইতিহাস দেখতে পারেন। মালিক শনাক্ত করা যায় না এমন পুরোনো রেকর্ড সাধারণ ব্যবহারকারীদের দেখানো হয় না।"],
+					["প্রাইভেট কী", "ক্লেইম ও ওয়ালেটের কাজে আপনার দেওয়া প্রাইভেট কী ব্যবহার হয়। অটো ক্লেইমের সেভ করা কী সুরক্ষিতভাবে রাখা হয়; কিছু কাজের কী কাজ চলাকালীন বা ব্যর্থ ফলাফলের জন্য রাখা থাকতে পারে। G$ সংগ্রহের কী সুরক্ষিতভাবে রাখা হয় এবং লেনদেন প্রস্তুত হলে বা কাজ শেষ বা বাতিল হলে মুছে দেওয়া হয়। প্রাইভেট কী শুধু বিশ্বস্ত ডিভাইসে দিন।"],
+					["ব্রাউজারে রাখা তথ্য", "লগইন, নির্বাচিত নেটওয়ার্ক এবং চলমান ব্যাচ মনে রাখার জন্য ব্রাউজারে কিছু তথ্য থাকে। লগআউটের পর অন্য ব্যবহারকারীর ফলাফল দেখার অনুমতি থাকে না।"],
+					["বাইরের সেবা", "Google লগইন, গ্যাস প্রদানকারী এবং সংশ্লিষ্ট ব্লকচেইনের সঙ্গে প্রয়োজনীয় যোগাযোগ হয়। ব্লকচেইনের নিশ্চিত লেনদেন প্রকাশ্য; অ্যাপের ব্যক্তিগত ইতিহাস লুকালেও সেই প্রকাশ্য লেনদেন মুছে যায় না।"],
+					["পরিচালনা ও সুরক্ষা", "পরিচালনার পাতা আলাদা পাসওয়ার্ডে সুরক্ষিত। সাধারণ ব্যবহারকারীরা অন্যের ইতিহাস বা কী দেখতে পারেন না। সেবা পরিচালনার জন্য অনুমোদিত পরিচালনাকারীর সীমিত প্রবেশ আলাদা থাকে।"]
+				].map(([title, text]) => /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
+					className: "space-y-3",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+						className: "text-xl font-semibold",
+						children: title
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: "leading-8 text-muted-foreground",
+						children: text
+					})]
+				}, title))
+			]
+		})
+	});
+}
+var SplitComponent = Privacy;
+export { SplitComponent as component };

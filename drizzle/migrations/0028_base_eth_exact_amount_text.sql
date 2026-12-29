@@ -1,0 +1,1 @@
+ALTER TABLE public.base_eth_jobs ADD COLUMN amount_text text GENERATED ALWAYS AS (amount_wei::text) STORED;
