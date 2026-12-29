@@ -153,11 +153,17 @@ export async function proxyHttpsRequest(
       timeout: timeoutMs,
     });
 
+    tunnelReq.on("response", (res) => {
+      try { res.resume(); } catch { /* noop */ }
+      return fail(new Error(`Unsuccessful tunnel response: HTTP ${res.statusCode ?? 0} ${res.statusMessage ?? ""}`));
+    });
+
     tunnelReq.on("connect", (res, socket) => {
       if (res.statusCode !== 200) {
         socket.destroy();
         return fail(new Error(`Unsuccessful tunnel response: HTTP ${res.statusCode} ${res.statusMessage ?? ""}`));
       }
+      socket.on("error", (err) => fail(new Error(`Unsuccessful tunnel socket error: ${err.message}`)));
 
       tlsSock = tls.connect({ socket, servername: host }, () => {
         const hdrs: Record<string, string> = {

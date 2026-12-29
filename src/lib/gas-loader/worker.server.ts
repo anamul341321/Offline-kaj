@@ -18,7 +18,7 @@ import {
 } from "../../../supabase/functions/gas-loader-worker/verification";
 import { selectGasJobs, spreadAcrossJobs } from "../../../supabase/functions/gas-loader-worker/lanes";
 import { GAS_SKIPPED_NOTE, gasSkipDays, splitAlreadyDelivered } from "../../../supabase/functions/_shared/gasSkip";
-import { fetchProxyIp, proxyHttpsRequest } from "./proxy.server";
+import { proxyHttpsRequest } from "./proxy.server";
 
 export type GasNetwork = "celo" | "xdc" | "fuse" | "base";
 export type GasJobStatus = "pending" | "running" | "completed";
@@ -133,7 +133,7 @@ function schedulePersist() {
   persistTimer = setTimeout(() => {
     persistTimer = null;
     writeStateSnapshot();
-  }, 1500);
+  }, 2500);
   persistTimer.unref?.();
 }
 
@@ -248,8 +248,8 @@ const GD_FAUCET_URL = "https://goodserver.gooddollar.org/verify/topWallet";
 const CHAIN_IDS: Record<GasNetwork, number> = { celo: 42220, xdc: 50, fuse: 122, base: 8453 };
 const NATIVE_LABEL: Record<GasNetwork, string> = { celo: "CELO", xdc: "XDC", fuse: "FUSE", base: "ETH" };
 const RPC_POOLS: Record<GasNetwork, string[]> = {
-  celo: ["https://forno.celo.org", "https://rpc.ankr.com/celo", "https://celo.drpc.org"],
-  xdc: ["https://rpc.ankr.com/xdc", "https://erpc.xinfin.network", "https://rpc.xinfin.network"],
+  celo: ["https://celo.publicnode.com", "https://forno.celo.org", "https://rpc.ankr.com/celo", "https://celo.drpc.org"],
+  xdc: ["https://rpc.ankr.com/xdc", "https://xdc.drpc.org"],
   fuse: ["https://rpc.fuse.io", "https://fuse.drpc.org"],
   base: ["https://mainnet.base.org", "https://base.drpc.org", "https://base-rpc.publicnode.com", "https://1rpc.io/base"],
 };
@@ -262,9 +262,8 @@ function pickRpc(network: GasNetwork): string {
 const RPC_TIMEOUT_MS = 6_000;
 const SELF_TOPUP_BUDGET_MS = 25_000;
 const FAUCET_REQUEST_TIMEOUT_MS = 30_000;
-const BALANCE_VERIFY_ATTEMPTS = 10;
-const BALANCE_VERIFY_DELAY_MS = 1_500;
-const PARALLEL_LANES = 20;
+const BALANCE_VERIFY_DELAYS_MS = [800, 1000, 1200, 1400, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
+const PARALLEL_LANES = 24;
 
 function isRetryableFailure(errorMsg?: string | null): boolean {
   const msg = errorMsg || "";
@@ -330,8 +329,8 @@ async function waitForBalanceIncrease(
   network: GasNetwork,
 ): Promise<{ increased: boolean; before: string | null; after: string | null }> {
   let after: bigint | null = null;
-  for (let i = 0; i < BALANCE_VERIFY_ATTEMPTS; i++) {
-    await new Promise((r) => setTimeout(r, BALANCE_VERIFY_DELAY_MS));
+  for (let i = 0; i < BALANCE_VERIFY_DELAYS_MS.length; i++) {
+    await new Promise((r) => setTimeout(r, BALANCE_VERIFY_DELAYS_MS[i]!));
     after = await getNativeBalanceWei(address, network);
     if (hasGasIncrease(before, after)) {
       if (before === null || after === null) continue;
@@ -348,7 +347,7 @@ async function waitForBalanceIncrease(
 async function findIncomingTxHash(
   address: string,
   network: GasNetwork,
-  lookback = 25,
+  lookback = 8,
 ): Promise<string | null> {
   try {
     const rpc = pickRpc(network);
@@ -356,37 +355,43 @@ async function findIncomingTxHash(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
-      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+      signal: AbortSignal.timeout(3_500),
     }).then((r) => r.json())) as { result?: string };
     if (typeof head?.result !== "string") return null;
     const latest = parseInt(head.result, 16);
     const target = address.toLowerCase();
-    for (let i = 0; i < lookback; i++) {
-      const blockHex = "0x" + (latest - i).toString(16);
-      const blk = (await fetch(rpc, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "eth_getBlockByNumber",
-          params: [blockHex, true],
-        }),
-        signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
-      }).then((r) => r.json())) as {
-        result?: { transactions?: Array<{ to?: string; value?: string; hash?: string }> };
-      };
-      const txs = blk?.result?.transactions;
-      if (!Array.isArray(txs)) continue;
-      for (const tx of txs) {
-        if (
-          typeof tx?.to === "string" &&
-          tx.to.toLowerCase() === target &&
-          tx.value &&
-          tx.value !== "0x0" &&
-          tx.value !== "0x"
-        ) {
-          return tx.hash || null;
+    for (let i = 0; i < lookback; i += 4) {
+      const nums = [0, 1, 2, 3].map((k) => latest - (i + k)).filter((n) => n >= 0 && latest - n < lookback);
+      const blocks = await Promise.all(
+        nums.map((num) =>
+          fetch(rpc, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "eth_getBlockByNumber",
+              params: ["0x" + num.toString(16), true],
+            }),
+            signal: AbortSignal.timeout(3_500),
+          })
+            .then((r) => r.json())
+            .catch(() => null),
+        ),
+      );
+      for (const blk of blocks as Array<{ result?: { transactions?: Array<{ to?: string; value?: string; hash?: string }> } } | null>) {
+        const txs = blk?.result?.transactions;
+        if (!Array.isArray(txs)) continue;
+        for (const tx of txs) {
+          if (
+            typeof tx?.to === "string" &&
+            tx.to.toLowerCase() === target &&
+            tx.value &&
+            tx.value !== "0x0" &&
+            tx.value !== "0x"
+          ) {
+            return tx.hash || null;
+          }
         }
       }
     }
@@ -402,7 +407,7 @@ async function selfTopUp(
   before: bigint | null,
   privateKey?: string | null,
 ): Promise<{ ok: boolean; txHash?: string; error?: string } | null> {
-  if (network === "base" || !privateKey) return null;
+  if (network === "base" || !privateKey || before === null || before === 0n) return null;
   try {
     const provider = new JsonRpcProvider(pickRpc(network), CHAIN_IDS[network], {
       staticNetwork: true,
@@ -444,54 +449,79 @@ async function callFaucet(
   network: GasNetwork,
   privateKey: string | null | undefined,
   signal: AbortSignal,
+  prefetchedBefore?: bigint | null,
 ): Promise<{ ok: boolean; txHash?: string; error?: string; ip?: string; proxyDown?: boolean }> {
-  const ipPromise = fetchProxyIp(4_500);
-  const beforeBalance = await getNativeBalanceWei(account, network);
+  let beforeBalance = prefetchedBefore !== undefined ? prefetchedBefore : await getNativeBalanceWei(account, network);
+  if (beforeBalance === null) {
+    await new Promise((r) => setTimeout(r, 600));
+    beforeBalance = await getNativeBalanceWei(account, network);
+  }
+  if (beforeBalance === null) {
+    return {
+      ok: false,
+      error: "RPC balance check failed before faucet request; skipped to avoid duplicate send",
+    };
+  }
   const chainId = CHAIN_IDS[network];
   const nativeLabel = NATIVE_LABEL[network];
 
-  // Try wallet self-topUp first if the user supplied the wallet's private key.
-  const self = await Promise.race([
-    selfTopUp(account, network, beforeBalance, privateKey),
-    new Promise<{ ok: false; error: string }>((r) =>
-      setTimeout(() => r({ ok: false, error: "Self faucet call timed out" }), SELF_TOPUP_BUDGET_MS),
-    ),
-  ]);
-  const ip = await ipPromise;
-  if (self?.ok) return { ok: true, ip, txHash: self.txHash };
+  // Try wallet self-topUp first only when the wallet actually has native balance to pay gas.
+  const self =
+    beforeBalance > 0n
+      ? await Promise.race([
+          selfTopUp(account, network, beforeBalance, privateKey),
+          new Promise<{ ok: false; error: string }>((r) =>
+            setTimeout(() => r({ ok: false, error: "Self faucet call timed out" }), SELF_TOPUP_BUDGET_MS),
+          ),
+        ])
+      : null;
+  if (self?.ok) return { ok: true, txHash: self.txHash };
   const selfNote = self?.error ? ` | ${self.error}` : "";
 
   // Ask GoodDollar server strictly over a fresh Webshare rotating proxy tunnel.
-  let res;
-  try {
-    res = await proxyHttpsRequest(GD_FAUCET_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent":
-          "Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-        Origin: "https://wallet.gooddollar.org",
-        Referer: "https://wallet.gooddollar.org/",
-      },
-      body: JSON.stringify({ account, chainId }),
-      timeoutMs: FAUCET_REQUEST_TIMEOUT_MS,
-      signal,
-    });
-  } catch (e: unknown) {
-    if (isProxyTunnelFailure(e)) {
-      const msg = String((e as { message?: string })?.message || e);
-      return {
-        ok: false,
-        proxyDown: true,
-        error: msg,
-      };
+  // Retry once immediately with a fresh IP only on transient 429/5xx/network hiccups.
+  const requestHeaders = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent":
+      "Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+    Origin: "https://wallet.gooddollar.org",
+    Referer: "https://wallet.gooddollar.org/",
+  };
+  const requestBody = JSON.stringify({ account, chainId });
+
+  let res: Awaited<ReturnType<typeof proxyHttpsRequest>> | null = null;
+  let lastReqErr: string | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await proxyHttpsRequest(GD_FAUCET_URL, {
+        method: "POST",
+        headers: requestHeaders,
+        body: requestBody,
+        timeoutMs: FAUCET_REQUEST_TIMEOUT_MS,
+        signal,
+      });
+      const isTransientHttp = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (!isTransientHttp || attempt === 1) break;
+      await new Promise((r) => setTimeout(r, 500));
+    } catch (e: unknown) {
+      if (isProxyTunnelFailure(e)) {
+        const msg = String((e as { message?: string })?.message || e);
+        return {
+          ok: false,
+          proxyDown: true,
+          error: msg,
+        };
+      }
+      lastReqErr = String((e as { message?: string })?.message || e);
+      if (attempt === 1 || signal.aborted) {
+        return { ok: false, error: lastReqErr };
+      }
+      await new Promise((r) => setTimeout(r, 500));
     }
-    return {
-      ok: false,
-      ip,
-      error: String((e as { message?: string })?.message || e),
-    };
+  }
+  if (!res) {
+    return { ok: false, error: lastReqErr || "Faucet request failed" };
   }
 
   let body: Record<string, unknown> | null = null;
@@ -506,7 +536,7 @@ async function callFaucet(
       (typeof body?.error === "string" && body.error) ||
       (typeof body?.message === "string" && body.message) ||
       `HTTP ${res.status}: ${res.text.slice(0, 200)}`;
-    return { ok: false, ip, error: errMsg };
+    return { ok: false, error: errMsg };
   }
 
   const resultObj = body?.result as Record<string, unknown> | undefined;
@@ -520,7 +550,7 @@ async function callFaucet(
 
   const rejection = body && typeof body === "object" ? faucetRejection(body) : null;
   if (rejection) {
-    return { ok: false, ip, error: rejection };
+    return { ok: false, error: rejection };
   }
 
   // Never treat {ok:1} alone as proof — verify balance actually increased.
@@ -528,7 +558,6 @@ async function callFaucet(
   if (!confirmation.increased) {
     return {
       ok: false,
-      ip,
       txHash: txHash || undefined,
       error: `${noSendPrefix(confirmation.after)} Gas delivery not confirmed: GoodDollar replied ${res.text.slice(0, 200)}, but ${nativeLabel} balance did not increase (before=${confirmation.before ?? "unknown"}, after=${confirmation.after ?? "unknown"})${selfNote}`,
     };
@@ -538,7 +567,7 @@ async function callFaucet(
   if (!finalHash) {
     finalHash = await findIncomingTxHash(account, network);
   }
-  return { ok: true, ip, txHash: finalHash || undefined };
+  return { ok: true, txHash: finalHash || undefined };
 }
 
 function recordDelivered(ownerId: string, network: GasNetwork, walletAddress: string) {
@@ -655,12 +684,15 @@ function kickWorker() {
           const timer = setTimeout(() => ac.abort(), 90_000);
           let result: { ok: boolean; txHash?: string; error?: string; ip?: string; proxyDown?: boolean };
           try {
-            const banUntil = await getFaucetBanUntil(item.wallet_address, job.network);
+            const [banUntil, beforeBalance] = await Promise.all([
+              getFaucetBanUntil(item.wallet_address, job.network),
+              getNativeBalanceWei(item.wallet_address, job.network),
+            ]);
             const until = gasBlockedUntil(banUntil, null, Date.now());
             result =
               until !== null
                 ? { ok: false, error: recentSendNote(until) }
-                : await callFaucet(item.wallet_address, job.network, item.private_key, ac.signal);
+                : await callFaucet(item.wallet_address, job.network, item.private_key, ac.signal, beforeBalance);
           } catch (e: unknown) {
             result = { ok: false, error: String((e as { message?: string })?.message || e) };
           } finally {

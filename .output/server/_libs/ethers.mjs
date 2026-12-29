@@ -15561,4 +15561,4 @@ var Wallet = class Wallet extends BaseWallet {
 		return wallet;
 	}
 };
-export { Transaction as a, ZeroAddress as c, computeAddress, formatUnits as d, parseEther as f, Interface as i, keccak256 as l, JsonRpcProvider as n, id as o, FetchRequest as p, Contract as r, getAddress as s, Wallet as t, formatEther as u };
+export { Transaction as a, ZeroAddress as c, computeAddress, parseEther as d, FetchRequest as f, Interface as i, keccak256, formatEther as l, JsonRpcProvider as n, id as o, Contract as r, getAddress as s, Wallet as t, formatUnits as u };

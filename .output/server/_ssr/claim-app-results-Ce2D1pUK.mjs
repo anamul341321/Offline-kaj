@@ -14,15 +14,6 @@ var claimResultRequest = object({
 	status: claimResultStatus,
 	offset: number().int().min(0).max(1e5)
 });
-function uniqueWalletKeys(rows) {
-	const seen = /* @__PURE__ */ new Set();
-	return rows.filter((row) => {
-		const address = row.wallet_address.toLowerCase();
-		if (seen.has(address)) return false;
-		seen.add(address);
-		return true;
-	});
-}
 /** Turns a worker error into a short, plain Bengali reason shown next to a failed key. */
 function failureReason(error) {
 	if (!error) return null;
@@ -32,12 +23,4 @@ function failureReason(error) {
 	if (/insufficient|enough_gas|gas/i.test(error)) return "গ্যাস কম ছিল, গ্যাস আসেনি";
 	return "নেটওয়ার্কের সমস্যা";
 }
-/** "2026-11-19:16" → which scheduled GoodApp delivery a run belongs to. */
-function deliverySlotLabel(slot) {
-	return {
-		"06": "সকাল ৬টার তালিকা",
-		"16": "বিকেল ৪টার তালিকা",
-		"18": "সন্ধ্যা ৬টার তালিকা"
-	}[slot?.split(":").pop() ?? ""] ?? "অন্য সময়ের তালিকা";
-}
-export { uniqueWalletKeys as i, deliverySlotLabel as n, failureReason as r, claimResultRequest as t };
+export { failureReason as n, claimResultRequest as t };

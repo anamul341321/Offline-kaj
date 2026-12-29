@@ -13954,6 +13954,9 @@ function ce(e, t) {
 function le(e, t, n) {
 	return new __PRIVATE_QueryImpl(e.path, e.collectionGroup, e.explicitOrderBy.slice(), e.filters.slice(), t, n, e.startAt, e.endAt);
 }
+function he(e, t) {
+	return new __PRIVATE_QueryImpl(e.path, e.collectionGroup, e.explicitOrderBy.slice(), e.filters.slice(), e.limit, e.limitType, t, e.endAt);
+}
 function __PRIVATE_queryEquals(e, t) {
 	return __PRIVATE_targetEquals(__PRIVATE_queryToTarget(e), __PRIVATE_queryToTarget(t)) && e.limitType === t.limitType;
 }
@@ -28147,6 +28150,78 @@ function query(e, t, ...n) {
 */ function limit(e) {
 	return _e("limit", e), QueryLimitConstraint._create("limit", e, "F");
 }
+/**
+* A `QueryStartAtConstraint` is used to exclude documents from the start of a
+* result set returned by a Firestore query.
+* `QueryStartAtConstraint`s are created by invoking {@link (startAt:1)} or
+* {@link (startAfter:1)} and can then be passed to {@link (query:1)} to create a
+* new query instance that also contains this `QueryStartAtConstraint`.
+*/ var QueryStartAtConstraint = class QueryStartAtConstraint extends QueryConstraint {
+	/**
+	* @internal
+	*/
+	constructor(
+	/** The type of this query constraint */
+	e, t, n) {
+		super(), this.type = e, this._docOrFields = t, this._inclusive = n;
+	}
+	static _create(e, t, n) {
+		return new QueryStartAtConstraint(e, t, n);
+	}
+	_apply(e) {
+		const t = __PRIVATE_newQueryBoundFromDocOrFields(e, this.type, this._docOrFields, this._inclusive);
+		return new ie(e.firestore, e.converter, he(e._query, t));
+	}
+};
+function startAfter(...e) {
+	return QueryStartAtConstraint._create("startAfter", e, false);
+}
+/** Helper function to create a bound from a document or fields */ function __PRIVATE_newQueryBoundFromDocOrFields(e, t, n, r) {
+	if (n[0] = getModularInstance(n[0]), n[0] instanceof fe) return function __PRIVATE_newQueryBoundFromDocument(e, t, n, r, s) {
+		if (!r) throw new J(K.NOT_FOUND, `Can't use a DocumentSnapshot that doesn't exist for ${n}().`);
+		const a = [];
+		for (const n of ge(e)) if (n.field.isKeyField()) a.push(we(t, r.key));
+		else {
+			const e = r.data.field(n.field);
+			if (Ie(e)) throw new J(K.INVALID_ARGUMENT, "Invalid query. You are trying to start or end a query using a document for which the field \"" + n.field + "\" is an uncommitted server timestamp. (Since the value of this field is unknown, you cannot start/end a query with it.)");
+			if (null === e) {
+				const e = n.field.canonicalString();
+				throw new J(K.INVALID_ARGUMENT, `Invalid query. You are trying to start or end a query using a document for which the field '${e}' (used as the orderBy) does not exist.`);
+			}
+			a.push(e);
+		}
+		return new Ae(a, s);
+	} /**
+	* Converts a list of field values to a `Bound` for the given query.
+	*/(e._query, e.firestore._databaseId, t, n[0]._document, r);
+	{
+		const s = da(e.firestore);
+		return function __PRIVATE_newQueryBoundFromFields(e, t, n, r, s, a) {
+			const o = e.explicitOrderBy;
+			if (s.length > o.length) throw new J(K.INVALID_ARGUMENT, `Too many arguments provided to ${r}(). The number of arguments must be less than or equal to the number of orderBy() clauses`);
+			const i = [];
+			for (let a = 0; a < s.length; a++) {
+				const c = s[a];
+				if (o[a].field.isKeyField()) {
+					if ("string" != typeof c) throw new J(K.INVALID_ARGUMENT, `Invalid query. Expected a string for document ID in ${r}(), but got a ${typeof c}`);
+					if (!Te(e) && -1 !== c.indexOf("/")) throw new J(K.INVALID_ARGUMENT, `Invalid query. When querying a collection and ordering by documentId(), the value passed to ${r}() must be a plain document ID, but '${c}' contains a slash.`);
+					const n = e.path.child(be.fromString(c));
+					if (!Ee.isDocumentKey(n)) throw new J(K.INVALID_ARGUMENT, `Invalid query. When querying a collection group and ordering by documentId(), the value passed to ${r}() must result in a valid document path, but '${n}' is not because it contains an odd number of segments.`);
+					const s = new Ee(n);
+					i.push(we(t, s));
+				} else {
+					const e = me(n, r, c);
+					i.push(e);
+				}
+			}
+			return new Ae(i, a);
+		} /**
+		* Parses the given `documentIdValue` into a `ReferenceValue`, throwing
+		* appropriate errors if the value is anything other than a `DocumentReference`
+		* or `string`, or if the string is malformed.
+		*/(e._query, e.firestore._databaseId, s, t, n, r);
+	}
+}
 function __PRIVATE_parseDocumentIdValue(e, t, n) {
 	if ("string" == typeof (n = getModularInstance(n))) {
 		if ("" === n) throw new J(K.INVALID_ARGUMENT, "Invalid query. When querying with documentId(), you must provide a valid document ID, but it was an empty string.");
@@ -28524,7 +28599,7 @@ function __PRIVATE_registerFirestore(e, t = true) {
 		}, a._setSettings(r), a;
 	}, "PUBLIC").setMultipleInstances(true)), registerVersion(Ct, vt, e), registerVersion(Ct, vt, "esm2020");
 }());
-export { query as a, where as c, collection as d, getFirestore as f, limit as i, writeBatch as l, getDocFromServer as n, setDoc as o, serverTimestamp as p, getDocs as r, updateDoc as s, getDoc as t, Ye as u };
+export { query as a, updateDoc as c, Ye as d, collection as f, limit as i, where as l, serverTimestamp as m, getDocFromServer as n, setDoc as o, getFirestore as p, getDocs as r, startAfter as s, getDoc as t, writeBatch as u };
 /**
 * @license
 * Copyright 2022 Google LLC

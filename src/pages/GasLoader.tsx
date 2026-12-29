@@ -203,6 +203,7 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
   const lastSyncJobSig = useRef<string>("");
   const lastSyncWallets = useRef<Map<string, string>>(new Map());
   const firestoreSavedRef = useRef<Set<string>>(new Set());
+  const firestoreSavingRef = useRef<Set<string>>(new Set());
   const firestoreCheckedRef = useRef<Set<string>>(new Set());
   const autoResumedRef = useRef<Set<string>>(new Set());
 
@@ -316,6 +317,7 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
         if (
           USE_FIREBASE &&
           user?.id &&
+          !firestoreSavingRef.current.has(id) &&
           !firestoreSavedRef.current.has(id) &&
           !firestoreCheckedRef.current.has(id)
         ) {
@@ -608,6 +610,11 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
     setSubmitting(true);
     try {
       const token = await getAuthToken();
+      const walletKeys: Record<string, string> = {};
+      for (const addr of parsed) {
+        const pk = rememberedGasKeys.get(addr.toLowerCase());
+        if (pk) walletKeys[addr.toLowerCase()] = pk;
+      }
       const res = await fetch(`${apiBase}/gas-loader`, {
         method: "POST",
         headers: {
@@ -619,6 +626,7 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
           delay_ms: delaySec * 1000,
           batch_name: name,
           network,
+          ...(Object.keys(walletKeys).length > 0 ? { wallet_keys: walletKeys } : {}),
         }),
       });
       if (res.status === 401) {
@@ -631,66 +639,16 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
       if (!res.ok || !data?.job_id) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
-      let encryptedKeys: Record<string, string> = {};
-      if (USE_FIREBASE && token) {
-        const plainEntries: [string, string][] = [];
-        for (const addr of parsed) {
-          const pk = rememberedGasKeys.get(addr.toLowerCase());
-          if (pk) plainEntries.push([addr.toLowerCase(), pk]);
-        }
-        const CHUNK = 1000;
-        for (let i = 0; i < plainEntries.length; i += CHUNK) {
-          const chunkObj = Object.fromEntries(plainEntries.slice(i, i + CHUNK));
-          try {
-            const cRes = await fetch("/api/gas-loader-crypto", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ action: "encrypt", keys: chunkObj }),
-            });
-            if (cRes.ok) {
-              const cData = await cRes.json();
-              if (cData?.encrypted && typeof cData.encrypted === "object") {
-                encryptedKeys = { ...encryptedKeys, ...cData.encrypted };
-              }
-            }
-          } catch (err) {
-            console.warn("key encrypt failed", err);
-          }
-        }
-      }
+      const submittedJobId = data.job_id as string;
+      const submittedWallets = [...parsed];
+      const submittedWalletKeys = { ...walletKeys };
+      const submittedNetwork = network;
+      const submittedDelayMs = delaySec * 1000;
+      const submittedOwnerId = user?.id ?? null;
 
-      if (USE_FIREBASE && user?.id) {
-        try {
-          await saveGasLoadJobToFirestore({
-            ownerId: user.id,
-            jobId: data.job_id,
-            batchName: name,
-            network,
-            delayMs: delaySec * 1000,
-            wallets: parsed,
-            encryptedKeys,
-          });
-          firestoreSavedRef.current.add(data.job_id);
-          lastSyncJobSig.current = "pending|0|0";
-          lastSyncWallets.current = new Map(
-            parsed.map((addr) => [addr.toLowerCase(), "pending|||0"]),
-          );
-          setSavedEncryptedKeys(encryptedKeys);
-        } catch (saveErr) {
-          console.warn("Firestore save failed", saveErr);
-          toast({
-            title: "ডাটাবেসে সেভ হয়নি",
-            description: "কাজ চলছে, তবে ডাটাবেসে সেভ করতে সমস্যা হয়েছে।",
-            variant: "destructive",
-          });
-        }
-      }
-
-      setJobId(data.job_id);
-      localStorage.setItem(storageKey, data.job_id);
+      // Switch to live progress immediately so submit feels instant even for 5,000+ wallets.
+      setJobId(submittedJobId);
+      localStorage.setItem(storageKey, submittedJobId);
       setRawInput("");
       setParsed([]);
       setBatchName("");
@@ -700,6 +658,77 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
           ? `"${name}" — ${data.total - data.skipped} টি ওয়ালেটের অনুরোধ পাঠানো হয়েছে। ${data.skipped} টিতে আগেই গ্যাস আনা হয়েছে, তাই সেগুলো বাদ গেছে।`
           : `"${name}" — ${data.total} টি ওয়ালেটের অনুরোধ পাঠানো হয়েছে।`,
       });
+      setSubmitting(false);
+
+      if (USE_FIREBASE && submittedOwnerId && token) {
+        firestoreSavingRef.current.add(submittedJobId);
+        void (async () => {
+          try {
+            let encryptedKeys: Record<string, string> = {};
+            const plainEntries = Object.entries(submittedWalletKeys);
+            if (plainEntries.length > 0) {
+              const CHUNK = 2500;
+              const chunks: Array<Record<string, string>> = [];
+              for (let i = 0; i < plainEntries.length; i += CHUNK) {
+                chunks.push(Object.fromEntries(plainEntries.slice(i, i + CHUNK)));
+              }
+              const results = await Promise.all(
+                chunks.map(async (chunkObj) => {
+                  try {
+                    const cRes = await fetch("/api/gas-loader-crypto", {
+                      method: "POST",
+                      headers: {
+                        "Content-Type": "application/json",
+                        Authorization: `Bearer ${token}`,
+                      },
+                      body: JSON.stringify({ action: "encrypt", keys: chunkObj }),
+                    });
+                    if (!cRes.ok) return {};
+                    const cData = await cRes.json();
+                    return cData?.encrypted && typeof cData.encrypted === "object"
+                      ? (cData.encrypted as Record<string, string>)
+                      : {};
+                  } catch (err) {
+                    console.warn("key encrypt failed", err);
+                    return {};
+                  }
+                }),
+              );
+              for (const part of results) {
+                encryptedKeys = { ...encryptedKeys, ...part };
+              }
+            }
+
+            await saveGasLoadJobToFirestore({
+              ownerId: submittedOwnerId,
+              jobId: submittedJobId,
+              batchName: name,
+              network: submittedNetwork,
+              delayMs: submittedDelayMs,
+              wallets: submittedWallets,
+              encryptedKeys,
+            });
+            firestoreSavedRef.current.add(submittedJobId);
+            lastSyncJobSig.current = "pending|0|0";
+            lastSyncWallets.current = new Map(
+              submittedWallets.map((addr) => [addr.toLowerCase(), "pending|||0"]),
+            );
+            if (Object.keys(encryptedKeys).length > 0) {
+              setSavedEncryptedKeys((prev) => ({ ...prev, ...encryptedKeys }));
+            }
+          } catch (saveErr) {
+            console.warn("Firestore save failed", saveErr);
+            toast({
+              title: "ডাটাবেসে ব্যাকআপ সেভ হয়নি",
+              description: "সার্ভারে কাজ চলছে, তবে ব্যাকআপ সেভ করতে সমস্যা হয়েছে।",
+              variant: "destructive",
+            });
+          } finally {
+            firestoreSavingRef.current.delete(submittedJobId);
+          }
+        })();
+      }
+      return;
     } catch (e: any) {
       toast({
         title: "অনুরোধ পাঠানো যায়নি",

@@ -47,12 +47,23 @@ export const Route = createFileRoute("/api/gas-loader")({
           );
         }
 
+        const walletKeys: Record<string, string> = {};
+        if (body.wallet_keys && typeof body.wallet_keys === "object" && !Array.isArray(body.wallet_keys)) {
+          for (const [rawAddr, rawKey] of Object.entries(body.wallet_keys as Record<string, unknown>)) {
+            if (typeof rawKey !== "string") continue;
+            if (!/^0x[a-fA-F0-9]{40}$/.test(rawAddr)) continue;
+            if (!/^(0x)?[a-fA-F0-9]{64}$/.test(rawKey)) continue;
+            walletKeys[rawAddr.toLowerCase()] = rawKey.startsWith("0x") ? rawKey : `0x${rawKey}`;
+          }
+        }
+
         const result = createGasJob({
           ownerId: user.uid,
           batchName,
           network,
           delayMs,
           wallets,
+          walletKeys: Object.keys(walletKeys).length > 0 ? walletKeys : undefined,
         });
 
         if (result.job.total === 0) {

@@ -2,6 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+let cachedRawKey = "";
+let cachedDerivedKey: Buffer | null = null;
+
 function readEncryptionKey(): Buffer {
   let raw = process.env.DAILY_CLAIM_ENCRYPTION_KEY?.trim() ?? "";
   if (!raw) {
@@ -27,7 +30,10 @@ function readEncryptionKey(): Buffer {
   if (!raw) {
     throw new Error("DAILY_CLAIM_ENCRYPTION_KEY is not configured");
   }
-  return crypto.createHash("sha256").update(raw).digest();
+  if (cachedDerivedKey && cachedRawKey === raw) return cachedDerivedKey;
+  cachedRawKey = raw;
+  cachedDerivedKey = crypto.createHash("sha256").update(raw).digest();
+  return cachedDerivedKey;
 }
 
 export function encryptOwnerSecret(ownerUid: string, plaintext: string): string {

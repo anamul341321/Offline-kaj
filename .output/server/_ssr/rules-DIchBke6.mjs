@@ -1,4 +1,4 @@
-import { f as parseEther, s as getAddress } from "../_libs/ethers.mjs";
+import { d as parseEther, s as getAddress } from "../_libs/ethers.mjs";
 // node_modules/.nitro/vite/services/ssr/assets/rules-DIchBke6.js
 var BASE_ETH_CHAIN_ID = 8453;
 var BASE_ETH_DEFAULT_AMOUNT = "0.00001";

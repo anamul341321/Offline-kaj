@@ -266,7 +266,9 @@ export async function saveGasLoadJobToFirestore(input: {
       updatedAt: serverTimestamp(),
     });
 
-    const CHUNK = 400;
+    const CHUNK = 500;
+    const CONCURRENCY = 4;
+    const batches: ReturnType<typeof writeBatch>[] = [];
     for (let i = 0; i < input.wallets.length; i += CHUNK) {
       const batch = writeBatch(db);
       for (const addr of input.wallets.slice(i, i + CHUNK)) {
@@ -286,7 +288,10 @@ export async function saveGasLoadJobToFirestore(input: {
           updatedAt: serverTimestamp(),
         });
       }
-      await batch.commit();
+      batches.push(batch);
+    }
+    for (let i = 0; i < batches.length; i += CONCURRENCY) {
+      await Promise.all(batches.slice(i, i + CONCURRENCY).map((b) => b.commit()));
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, jobPath);
@@ -309,7 +314,9 @@ export async function syncGasLoadJobProgress(input: {
       updatedAt: serverTimestamp(),
     });
 
-    const CHUNK = 400;
+    const CHUNK = 500;
+    const CONCURRENCY = 4;
+    const batches: ReturnType<typeof writeBatch>[] = [];
     for (let i = 0; i < input.wallets.length; i += CHUNK) {
       const batch = writeBatch(db);
       for (const w of input.wallets.slice(i, i + CHUNK)) {
@@ -327,7 +334,10 @@ export async function syncGasLoadJobProgress(input: {
         }
         batch.update(wRef, patch);
       }
-      await batch.commit();
+      batches.push(batch);
+    }
+    for (let i = 0; i < batches.length; i += CONCURRENCY) {
+      await Promise.all(batches.slice(i, i + CONCURRENCY).map((b) => b.commit()));
     }
   } catch (error) {
     console.warn("Firestore sync failed:", error instanceof Error ? error.message : error);
