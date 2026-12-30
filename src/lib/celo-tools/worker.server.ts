@@ -10,6 +10,7 @@ import {
   formatUnits,
   getAddress,
   id as keccakId,
+  keccak256,
   parseEther,
 } from "ethers";
 import {
@@ -30,7 +31,14 @@ import {
 import { isTransientRpcError } from "../../../supabase/functions/_shared/claimRetry";
 import { decryptOwnerSecret, encryptOwnerSecret } from "../gas-loader/crypto.server";
 
-const CELO_RPCS = ["https://forno.celo.org", "https://rpc.ankr.com/celo", "https://celo.drpc.org"];
+const CELO_RPCS = [
+  "https://celo.publicnode.com",
+  "https://forno.celo.org",
+  "https://celo.drpc.org",
+  "https://celo-mainnet.gateway.tatum.io",
+  "https://rpc.ankr.com/celo",
+];
+const SWEEP_CONCURRENCY = 75;
 const ERC20_ABI = [
   "function balanceOf(address) view returns (uint256)",
   "function decimals() view returns (uint8)",
@@ -40,19 +48,54 @@ const TRANSFER_TOPIC = keccakId("Transfer(address,address,uint256)");
 const DISPERSE_IFACE = new Interface(CELO_DISPERSE_ABI);
 const ERC20_IFACE = new Interface(ERC20_ABI);
 const STATE_FILE = path.resolve(process.cwd(), ".data", "celo-tools-state.json");
+const SWEEP_JOURNAL_FILE = path.resolve(process.cwd(), ".data", "celo-sweep-signed.jsonl");
 const MAX_DONE_JOBS = 10;
-const RPC_TIMEOUT_MS = 12_000;
+const RPC_TIMEOUT_MS = 10_000;
 const RECEIPT_TIMEOUT_MS = 35_000;
 
 let celoCursor = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+const providerPool = new Map<string, JsonRpcProvider>();
+let cachedCeloGasPrice: { price: bigint; fetchedAt: number } | null = null;
+let gasPriceInflight: Promise<bigint> | null = null;
 
 function pickCeloRpc(): string {
   return CELO_RPCS[celoCursor++ % CELO_RPCS.length]!;
 }
 
 function makeProvider(url: string, chainId: number): JsonRpcProvider {
-  return new JsonRpcProvider(url, chainId, { staticNetwork: true, batchMaxCount: 1 });
+  const key = `${chainId}:${url}`;
+  let existing = providerPool.get(key);
+  if (!existing) {
+    existing = new JsonRpcProvider(url, chainId, { staticNetwork: true, batchMaxCount: 1 });
+    providerPool.set(key, existing);
+  }
+  return existing;
+}
+
+async function getCachedCeloGasPrice(): Promise<bigint> {
+  const now = Date.now();
+  if (cachedCeloGasPrice && now - cachedCeloGasPrice.fetchedAt < 10_000) {
+    return cachedCeloGasPrice.price;
+  }
+  if (gasPriceInflight) return gasPriceInflight;
+  gasPriceInflight = (async () => {
+    for (let i = 0; i < CELO_RPCS.length; i++) {
+      try {
+        const provider = makeProvider(pickCeloRpc(), CELO_CHAIN_ID);
+        const feeData = await withTimeout(provider.getFeeData(), RPC_TIMEOUT_MS, "fee");
+        const price = feeData.gasPrice ?? feeData.maxFeePerGas ?? parseEther("0.000000025");
+        cachedCeloGasPrice = { price, fetchedAt: Date.now() };
+        return price;
+      } catch {
+        // try next RPC
+      }
+    }
+    return cachedCeloGasPrice?.price ?? parseEther("0.000000025");
+  })().finally(() => {
+    gasPriceInflight = null;
+  });
+  return gasPriceInflight;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
@@ -172,6 +215,31 @@ function pruneJobs<T extends { status: string; created_at: string; finished_at: 
   return [...active, ...done];
 }
 
+function appendSignedSweepJournal(
+  jobId: string,
+  walletAddress: string,
+  txHash: string,
+  signedTx: string,
+  nonce: number,
+  amountWei: string,
+) {
+  try {
+    fs.mkdirSync(path.dirname(SWEEP_JOURNAL_FILE), { recursive: true });
+    const line =
+      JSON.stringify({
+        jobId,
+        wallet: walletAddress.toLowerCase(),
+        tx_hash: txHash,
+        signed_tx: signedTx,
+        nonce,
+        amount_wei: amountWei,
+      }) + "\n";
+    fs.appendFileSync(SWEEP_JOURNAL_FILE, line, { mode: 0o600 });
+  } catch {
+    // Ignore journal errors in restricted environments.
+  }
+}
+
 function writeSnapshot() {
   try {
     const store = globalThis.__celoToolsStore;
@@ -189,6 +257,12 @@ function writeSnapshot() {
     const tmp = `${STATE_FILE}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 });
     fs.renameSync(tmp, STATE_FILE);
+    // Clear journal after the full snapshot containing all signed txs is safely persisted.
+    try {
+      if (fs.existsSync(SWEEP_JOURNAL_FILE)) fs.unlinkSync(SWEEP_JOURNAL_FILE);
+    } catch {
+      // Ignore cleanup error.
+    }
   } catch {
     // Ignore persistence errors in restricted environments.
   }
@@ -207,7 +281,7 @@ function schedulePersist() {
   persistTimer = setTimeout(() => {
     persistTimer = null;
     writeSnapshot();
-  }, 1500);
+  }, 3000);
   persistTimer.unref?.();
 }
 
@@ -251,6 +325,36 @@ function hydrate(store: CeloToolsStore) {
       }
       store.collects.set(c.id, c);
       if (c.status === "running" || c.status === "stopping") resumeCollects.push(c.id);
+    }
+    // Replay any signed-tx journal entries written after the last full snapshot.
+    if (fs.existsSync(SWEEP_JOURNAL_FILE)) {
+      const lines = fs.readFileSync(SWEEP_JOURNAL_FILE, "utf8").split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const entry = JSON.parse(line) as {
+            jobId?: string;
+            wallet?: string;
+            tx_hash?: string;
+            signed_tx?: string;
+            nonce?: number;
+            amount_wei?: string;
+          };
+          if (!entry.jobId || !entry.wallet || !entry.tx_hash) continue;
+          const job = store.sweeps.get(entry.jobId);
+          if (!job) continue;
+          const item = job.items.find((it) => it.wallet_address.toLowerCase() === entry.wallet);
+          if (item && !item.tx_hash) {
+            item.tx_hash = entry.tx_hash;
+            item.signed_tx = entry.signed_tx ?? null;
+            item.nonce = typeof entry.nonce === "number" ? entry.nonce : null;
+            item.amount_wei = entry.amount_wei ?? item.amount_wei;
+            if (item.status === "pending") item.status = "confirming";
+          }
+        } catch {
+          // Skip malformed journal line.
+        }
+      }
     }
   } catch {
     // Ignore corrupt snapshot.
@@ -425,12 +529,44 @@ async function settleSignedTx(
   return { state: "pending" };
 }
 
+async function waitForReceiptFast(
+  txHash: string,
+  chainId: number,
+  timeoutMs = RECEIPT_TIMEOUT_MS,
+): Promise<{ status: number | null } | null> {
+  const deadline = Date.now() + timeoutMs;
+  const delays = [900, 1100, 1300, 1500, 1500, 1500];
+  let attempt = 0;
+  while (Date.now() < deadline) {
+    const waitMs = delays[Math.min(attempt, delays.length - 1)]!;
+    attempt += 1;
+    await new Promise((r) => setTimeout(r, waitMs));
+    try {
+      const provider = makeProvider(pickCeloRpc(), chainId);
+      const receipt = await withTimeout(provider.getTransactionReceipt(txHash), 6_000, "receipt");
+      if (receipt) return receipt;
+    } catch {
+      // Rotate RPC and keep polling until deadline.
+    }
+  }
+  return null;
+}
+
 async function runSweepJob(jobId: string) {
   const store = getStore();
   if (store.runningSweeps.has(jobId)) return;
   const job = store.sweeps.get(jobId);
   if (!job || (job.status !== "running" && job.status !== "stopping")) return;
   store.runningSweeps.add(jobId);
+
+  let lastRecomputeAt = 0;
+  const maybeRecompute = (force = false) => {
+    const now = Date.now();
+    if (force || now - lastRecomputeAt >= 400) {
+      lastRecomputeAt = now;
+      recomputeSweep(job);
+    }
+  };
 
   try {
     let idx = 0;
@@ -445,7 +581,7 @@ async function runSweepJob(jobId: string) {
         if (job.status === "stopping" && !item.signed_tx && !item.tx_hash) {
           item.status = "cancelled";
           item.error_message = "Stopped by user";
-          recomputeSweep(job);
+          maybeRecompute();
           schedulePersist();
           continue;
         }
@@ -464,7 +600,7 @@ async function runSweepJob(jobId: string) {
             item.status = "success";
             item.encrypted_key = "";
             item.error_message = null;
-            recomputeSweep(job);
+            maybeRecompute();
             schedulePersist();
             continue;
           }
@@ -472,12 +608,12 @@ async function runSweepJob(jobId: string) {
             item.status = "failed";
             item.error_message =
               settled.state === "superseded" ? "Nonce consumed before tx mined" : "Transaction reverted";
-            recomputeSweep(job);
+            maybeRecompute();
             schedulePersist();
             continue;
           }
           // Wait briefly and check once more.
-          await new Promise((r) => setTimeout(r, 3000));
+          await new Promise((r) => setTimeout(r, 2000));
           const settled2 = await settleSignedTx(
             CELO_RPCS,
             CELO_CHAIN_ID,
@@ -494,7 +630,7 @@ async function runSweepJob(jobId: string) {
             item.status = settled2.state === "pending" ? "confirming" : "failed";
             item.error_message = settled2.state === "pending" ? "Confirmation pending" : "Transaction failed";
           }
-          recomputeSweep(job);
+          maybeRecompute();
           schedulePersist();
           continue;
         }
@@ -503,7 +639,7 @@ async function runSweepJob(jobId: string) {
         if (!pk) {
           item.status = "failed";
           item.error_message = "Encryption key mismatch";
-          recomputeSweep(job);
+          maybeRecompute();
           schedulePersist();
           continue;
         }
@@ -513,14 +649,13 @@ async function runSweepJob(jobId: string) {
           const provider = makeProvider(pickCeloRpc(), CELO_CHAIN_ID);
           try {
             const wallet = new Wallet(pk, provider);
-            const [balance, feeData, nonce] = await Promise.all([
+            const [balance, gasPrice, nonce] = await Promise.all([
               withTimeout(provider.getBalance(wallet.address), RPC_TIMEOUT_MS, "balance"),
-              withTimeout(provider.getFeeData(), RPC_TIMEOUT_MS, "fee"),
+              getCachedCeloGasPrice(),
               withTimeout(provider.getTransactionCount(wallet.address, "pending"), RPC_TIMEOUT_MS, "nonce"),
             ]);
             const gasLimit = 21_000n;
-            const gasPrice = feeData.gasPrice ?? feeData.maxFeePerGas ?? parseEther("0.000000025");
-            const fee = gasLimit * gasPrice * 120n / 100n;
+            const fee = (gasLimit * gasPrice * 120n) / 100n;
             if (balance <= fee) {
               item.status = "failed";
               item.error_message = "পর্যাপ্ত CELO নেই (গ্যাস ফির চেয়ে কম)";
@@ -535,30 +670,46 @@ async function runSweepJob(jobId: string) {
               nonce,
               chainId: CELO_CHAIN_ID,
             });
-            const { keccak256 } = await import("ethers");
             const txHash = keccak256(signedTx);
-            // Persist signed tx BEFORE broadcast so restart never pays twice.
+            // Persist single signed-tx journal line (O(1)) BEFORE broadcast so restart never pays twice.
             item.signed_tx = signedTx;
             item.tx_hash = txHash;
             item.nonce = nonce;
             item.amount_wei = value.toString();
             item.status = "confirming";
+            appendSignedSweepJournal(job.id, item.wallet_address, txHash, signedTx, nonce, value.toString());
             schedulePersist();
-            flushNow();
 
-            const resp = await withTimeout(
-              provider.broadcastTransaction(signedTx),
-              RPC_TIMEOUT_MS,
-              "broadcast",
-            );
-            const receipt = await resp.wait(1, RECEIPT_TIMEOUT_MS);
+            await withTimeout(provider.broadcastTransaction(signedTx), RPC_TIMEOUT_MS, "broadcast");
+            const receipt = await waitForReceiptFast(txHash, CELO_CHAIN_ID, RECEIPT_TIMEOUT_MS);
             if (receipt && receipt.status === 1) {
               item.status = "success";
               item.encrypted_key = "";
               item.error_message = null;
-            } else {
+            } else if (receipt) {
               item.status = "failed";
               item.error_message = "Transaction reverted";
+            } else {
+              const check = await settleSignedTx(
+                CELO_RPCS,
+                CELO_CHAIN_ID,
+                txHash,
+                null,
+                item.wallet_address,
+                nonce,
+              );
+              if (check.state === "success") {
+                item.status = "success";
+                item.encrypted_key = "";
+                item.error_message = null;
+              } else if (check.state === "pending") {
+                item.status = "confirming";
+                item.error_message = "Confirmation pending";
+              } else {
+                item.status = "failed";
+                item.error_message =
+                  check.state === "superseded" ? "Nonce consumed before tx mined" : "Transaction reverted";
+              }
             }
             break;
           } catch (e) {
@@ -576,6 +727,9 @@ async function runSweepJob(jobId: string) {
                 item.status = "success";
                 item.encrypted_key = "";
                 item.error_message = null;
+              } else if (check.state === "pending") {
+                item.status = "confirming";
+                item.error_message = "Confirmation pending";
               } else {
                 item.status = "failed";
                 item.error_message = lastErr;
@@ -587,26 +741,35 @@ async function runSweepJob(jobId: string) {
               item.error_message = lastErr;
               break;
             }
-            await new Promise((r) => setTimeout(r, 1000 * attempt));
+            await new Promise((r) => setTimeout(r, 600 * attempt));
           }
         }
-        recomputeSweep(job);
+        maybeRecompute();
         schedulePersist();
       }
     };
 
-    await Promise.all(Array.from({ length: Math.min(16, Math.max(1, job.items.length)) }, worker));
-    recomputeSweep(job);
+    await Promise.all(
+      Array.from({ length: Math.min(SWEEP_CONCURRENCY, Math.max(1, job.items.length)) }, worker),
+    );
+    maybeRecompute(true);
     const hasPending = job.items.some((it) => it.status === "pending");
     const hasConfirming = job.items.some((it) => it.status === "confirming");
+    let shouldContinue = false;
     if (job.status === "stopping" && !hasConfirming) {
       job.status = "stopped";
       job.finished_at = new Date().toISOString();
     } else if (!hasPending && !hasConfirming) {
       job.status = "completed";
       job.finished_at = new Date().toISOString();
+    } else {
+      shouldContinue = true;
     }
     schedulePersist();
+    if (shouldContinue) {
+      const t = setTimeout(() => void runSweepJob(jobId), 5_000);
+      t.unref?.();
+    }
   } finally {
     store.runningSweeps.delete(jobId);
   }
