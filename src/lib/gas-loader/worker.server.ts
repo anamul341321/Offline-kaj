@@ -73,8 +73,10 @@ declare global {
 }
 
 const STATE_FILE = path.resolve(process.cwd(), ".data", "gas-loader-state.json");
-const PROXY_RETRY_DELAY_MS = 60_000;
+const PROXY_RETRY_DELAY_MS = 20_000;
 const MAX_PERSISTED_COMPLETED_JOBS = 10;
+const MAX_CONSECUTIVE_TUNNEL_5XX = 6;
+let consecutiveTunnel5xx = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let proxyRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -276,8 +278,9 @@ const RPC_TIMEOUT_MS = 6_000;
 const SELF_TOPUP_BUDGET_MS = 22_000;
 const FAUCET_REQUEST_TIMEOUT_MS = 25_000;
 const BALANCE_VERIFY_DELAYS_FAST_MS = [600, 800, 1000, 1200, 1500, 1500, 1500, 1500, 1500];
+const BALANCE_VERIFY_DELAYS_FUNDED_MS = [500, 700, 800, 1000, 1200, 1500, 1500];
 const BALANCE_VERIFY_DELAYS_SLOW_MS = [800, 1000, 1200, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
-const PARALLEL_LANES = 28;
+const PARALLEL_LANES = 32;
 let activeTxScans = 0;
 
 function isRetryableFailure(errorMsg?: string | null): boolean {
@@ -286,7 +289,21 @@ function isRetryableFailure(errorMsg?: string | null): boolean {
   if (msg.startsWith(NO_GAS_SENT_PREFIX)) return false;
   if (msg.startsWith(RECENT_SEND_PREFIX)) return false;
   if (msg.startsWith(FAUCET_ABUSE_PREFIX)) return false;
+  if (/not whitelisted/i.test(msg)) return false;
   return true;
+}
+
+function isFatalProxyError(e: unknown): boolean {
+  const m = String((e as { message?: string })?.message || e);
+  if (/proxy not configured|\b402\b|\b407\b|payment required|proxy authentication/i.test(m)) {
+    return true;
+  }
+  return false;
+}
+
+function isTransientTunnelError(e: unknown): boolean {
+  const m = String((e as { message?: string })?.message || e);
+  return /unsuccessful tunnel.*(?:500|502|503|504|429|socket error)/i.test(m);
 }
 
 async function getNativeBalanceWei(address: string, network: GasNetwork): Promise<bigint | null> {
@@ -343,7 +360,12 @@ async function waitForBalanceIncrease(
   before: bigint | null,
   network: GasNetwork,
 ): Promise<{ increased: boolean; before: string | null; after: string | null }> {
-  const delays = network === "fuse" ? BALANCE_VERIFY_DELAYS_SLOW_MS : BALANCE_VERIFY_DELAYS_FAST_MS;
+  const delays =
+    network === "fuse"
+      ? BALANCE_VERIFY_DELAYS_SLOW_MS
+      : before !== null && before > 0n
+        ? BALANCE_VERIFY_DELAYS_FUNDED_MS
+        : BALANCE_VERIFY_DELAYS_FAST_MS;
   let after: bigint | null = null;
   for (let i = 0; i < delays.length; i++) {
     await new Promise((r) => setTimeout(r, delays[i]!));
@@ -516,11 +538,30 @@ async function callFaucet(
         timeoutMs: FAUCET_REQUEST_TIMEOUT_MS,
         signal,
       });
+      consecutiveTunnel5xx = 0;
       const isTransientHttp = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
       if (!isTransientHttp || attempt === 2) break;
       await new Promise((r) => setTimeout(r, (attempt === 0 ? 400 : 900) + Math.floor(Math.random() * 250)));
     } catch (e: unknown) {
-      if (isProxyTunnelFailure(e)) {
+      if (isFatalProxyError(e)) {
+        const msg = String((e as { message?: string })?.message || e);
+        return {
+          ok: false,
+          proxyDown: true,
+          error: msg,
+        };
+      }
+      if (isTransientTunnelError(e)) {
+        consecutiveTunnel5xx += 1;
+        if (consecutiveTunnel5xx >= MAX_CONSECUTIVE_TUNNEL_5XX) {
+          const msg = String((e as { message?: string })?.message || e);
+          return {
+            ok: false,
+            proxyDown: true,
+            error: msg,
+          };
+        }
+      } else if (isProxyTunnelFailure(e)) {
         const msg = String((e as { message?: string })?.message || e);
         return {
           ok: false,
@@ -674,6 +715,7 @@ function kickWorker() {
   store.running = true;
   store.proxyDown = false;
   store.proxyError = null;
+  consecutiveTunnel5xx = 0;
 
   const run = async () => {
     try {
