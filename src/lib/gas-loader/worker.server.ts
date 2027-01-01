@@ -272,12 +272,12 @@ function pickRpc(network: GasNetwork): string {
   return pool[rpcCursor++ % pool.length]!;
 }
 
-const RPC_TIMEOUT_MS = 4_500;
-const SELF_TOPUP_BUDGET_MS = 18_000;
-const FAUCET_REQUEST_TIMEOUT_MS = 15_000;
-const BALANCE_VERIFY_DELAYS_FAST_MS = [500, 700, 800, 1000, 1200, 1500, 1500, 1500];
+const RPC_TIMEOUT_MS = 6_000;
+const SELF_TOPUP_BUDGET_MS = 22_000;
+const FAUCET_REQUEST_TIMEOUT_MS = 25_000;
+const BALANCE_VERIFY_DELAYS_FAST_MS = [600, 800, 1000, 1200, 1500, 1500, 1500, 1500, 1500];
 const BALANCE_VERIFY_DELAYS_SLOW_MS = [800, 1000, 1200, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
-const PARALLEL_LANES = 48;
+const PARALLEL_LANES = 28;
 let activeTxScans = 0;
 
 function isRetryableFailure(errorMsg?: string | null): boolean {
@@ -467,8 +467,8 @@ async function callFaucet(
   prefetchedBefore?: bigint | null,
 ): Promise<{ ok: boolean; txHash?: string; error?: string; ip?: string; proxyDown?: boolean }> {
   let beforeBalance = prefetchedBefore !== undefined ? prefetchedBefore : await getNativeBalanceWei(account, network);
-  if (beforeBalance === null) {
-    await new Promise((r) => setTimeout(r, 600));
+  for (let r = 0; beforeBalance === null && r < 2; r++) {
+    await new Promise((res) => setTimeout(res, 500 * (r + 1)));
     beforeBalance = await getNativeBalanceWei(account, network);
   }
   if (beforeBalance === null) {
@@ -507,7 +507,7 @@ async function callFaucet(
 
   let res: Awaited<ReturnType<typeof proxyHttpsRequest>> | null = null;
   let lastReqErr: string | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       res = await proxyHttpsRequest(GD_FAUCET_URL, {
         method: "POST",
@@ -517,8 +517,8 @@ async function callFaucet(
         signal,
       });
       const isTransientHttp = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
-      if (!isTransientHttp || attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 150));
+      if (!isTransientHttp || attempt === 2) break;
+      await new Promise((r) => setTimeout(r, (attempt === 0 ? 400 : 900) + Math.floor(Math.random() * 250)));
     } catch (e: unknown) {
       if (isProxyTunnelFailure(e)) {
         const msg = String((e as { message?: string })?.message || e);
@@ -529,10 +529,10 @@ async function callFaucet(
         };
       }
       lastReqErr = String((e as { message?: string })?.message || e);
-      if (attempt === 1 || signal.aborted) {
+      if (attempt === 2 || signal.aborted) {
         return { ok: false, error: lastReqErr };
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, (attempt === 0 ? 400 : 900) + Math.floor(Math.random() * 250)));
     }
   }
   if (!res) {
@@ -693,7 +693,7 @@ function kickWorker() {
           misses = 0;
           const { job, item } = claimed;
           const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(), 45_000);
+          const timer = setTimeout(() => ac.abort(), 90_000);
           let result: { ok: boolean; txHash?: string; error?: string; ip?: string; proxyDown?: boolean };
           try {
             const [banUntil, beforeBalance] = await Promise.all([

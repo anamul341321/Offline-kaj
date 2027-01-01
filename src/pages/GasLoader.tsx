@@ -577,6 +577,30 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
         .length,
     [wallets]
   );
+  const failureReasons = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of wallets) {
+      if (w.status !== "failed") continue;
+      if (gasNoSendKind(w) !== null || isGasBlocked(w)) continue;
+      const msg = (w.error_message || "").toLowerCase();
+      let label = "অন্যান্য / GoodDollar এরর";
+      if (/timed out|timeout|aborted/.test(msg)) label = "টাইমআউট (স্লো IP বা সার্ভার)";
+      else if (/rpc balance check/.test(msg)) label = "RPC ব্যালেন্স চেক ব্যর্থ";
+      else if (/429|rate limit|too many/.test(msg)) label = "রেট লিমিট (429)";
+      else if (/http 5\d\d|nonce|underpriced|already known|bad gateway|service unavailable/.test(msg))
+        label = "GoodDollar সার্ভার ব্যস্ত (5xx/nonce)";
+      else if (/tunnel|proxy|upstream|socket|connection|invalid http|econnreset/.test(msg))
+        label = "প্রক্সি / নেটওয়ার্ক সংযোগ সমস্যা";
+      else if (/faucet abuse|ban|blacklist/.test(msg)) label = "GoodDollar সাময়িক ব্লক";
+      else if (/cantop|limit reached/.test(msg)) label = "ওয়ালেট লিমিট শেষ (canTop=false)";
+      else if (/cancelled/.test(msg)) label = "ইউজার বন্ধ করেছেন";
+      else if (w.error_message) label = w.error_message.slice(0, 55);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+  }, [wallets]);
 
   const handleClear = () => {
     setRawInput("");
@@ -1034,6 +1058,17 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
                   </div>
                 </div>
               </div>
+              {failureReasons.length > 0 && (
+                <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5 text-xs space-y-1">
+                  <div className="font-semibold text-foreground">ব্যর্থতার প্রধান কারণ:</div>
+                  {failureReasons.map(([label, count]) => (
+                    <div key={label} className="flex items-center justify-between gap-2 text-muted-foreground">
+                      <span className="truncate">{label}</span>
+                      <span className="font-semibold text-foreground shrink-0">{count}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <Button
                   size="sm"
