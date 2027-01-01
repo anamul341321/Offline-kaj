@@ -39,10 +39,13 @@ export default function Farmer() {
   // ----- ব্যালেন্স দেখুন state -----
   const [checkInput, setCheckInput] = useState("");
   const [checking, setChecking] = useState(false);
+  const [checkProgress, setCheckProgress] = useState<{ done: number; total: number; totalCelo: number } | null>(null);
   const [checkResults, setCheckResults] = useState<{
     total_celo: number; ok: number; errors: number;
     results: { input: string; address?: string; balance?: string; error?: string }[];
   } | null>(null);
+  const [onlyNonZero, setOnlyNonZero] = useState(false);
+  const checkStopRef = useState(() => ({ stop: false }))[0];
 
   const runBalanceCheck = async () => {
     const inputs = checkInput.split(/[\s,;\n]+/).map(s => s.trim()).filter(Boolean);
@@ -50,28 +53,47 @@ export default function Farmer() {
       toast({ title: "অন্তত একটি ঠিকানা বা প্রাইভেট কী দিন", variant: "destructive" });
       return;
     }
-    if (inputs.length > 1000) {
-      toast({ title: "একবারে সর্বোচ্চ ১০০০টি দিন", variant: "destructive" });
+    if (inputs.length > 50_000) {
+      toast({ title: "একবারে সর্বোচ্চ ৫০,০০০টি দিন", variant: "destructive" });
       return;
     }
+    checkStopRef.stop = false;
     setChecking(true);
     setCheckResults(null);
+    setCheckProgress({ done: 0, total: inputs.length, totalCelo: 0 });
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error("আবার লগইন করুন");
-      const res = await fetch("/api/celo-tools", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action: "balance_check", inputs }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        toast({ title: "দেখা যায়নি", description: json?.error || `HTTP ${res.status}`, variant: "destructive" });
-      } else {
-        setCheckResults(json);
+      let totalCelo = 0;
+      let ok = 0;
+      let errors = 0;
+      const allResults: { input: string; address?: string; balance?: string; error?: string }[] = [];
+      const CHUNK = 500;
+      for (let i = 0; i < inputs.length; i += CHUNK) {
+        if (checkStopRef.stop) {
+          toast({ title: "চেক বন্ধ করা হয়েছে", description: `${allResults.length}টি পর্যন্ত চেক হয়েছে।` });
+          break;
+        }
+        const token = await auth.currentUser?.getIdToken();
+        if (!token) throw new Error("আবার লগইন করুন");
+        const chunk = inputs.slice(i, i + CHUNK);
+        const res = await fetch("/api/celo-tools", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ action: "balance_check", inputs: chunk }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toast({ title: "দেখা যায়নি", description: json?.error || `HTTP ${res.status}`, variant: "destructive" });
+          break;
+        }
+        totalCelo += Number(json.total_celo || 0);
+        ok += Number(json.ok || 0);
+        errors += Number(json.errors || 0);
+        if (Array.isArray(json.results)) allResults.push(...json.results);
+        setCheckProgress({ done: Math.min(inputs.length, i + chunk.length), total: inputs.length, totalCelo });
+        setCheckResults({ total_celo: totalCelo, ok, errors, results: [...allResults] });
       }
     } catch (e: any) {
       toast({ title: "সংযোগের সমস্যা", description: e?.message || String(e), variant: "destructive" });
@@ -87,12 +109,30 @@ export default function Farmer() {
     toast({ title: "ঠিকানা কপি হয়েছে" });
   };
 
-  // Resume any running sweep job on mount, then keep polling
+  const copyNonZeroAddresses = async () => {
+    if (!checkResults) return;
+    const addrs = checkResults.results
+      .filter(r => r.address && Number(r.balance || 0) > 0)
+      .map(r => r.address)
+      .join("\n");
+    if (!addrs) {
+      toast({ title: "ব্যালেন্স আছে এমন কোনো ঠিকানা নেই", variant: "destructive" });
+      return;
+    }
+    await navigator.clipboard.writeText(addrs);
+    const count = addrs.split("\n").length;
+    toast({ title: `${count}টি ফান্ডেড ঠিকানা কপি হয়েছে` });
+  };
+
+  // Resume any running sweep job on mount, then keep polling without piling up requests
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
+    let inFlight = false;
 
     const fetchActive = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
         const token = await auth.currentUser?.getIdToken();
         if (!token) return;
@@ -132,11 +172,13 @@ export default function Farmer() {
         }
       } catch {
         // Ignore transient poll error.
+      } finally {
+        inFlight = false;
       }
     };
 
     fetchActive();
-    const iv = setInterval(fetchActive, 3000);
+    const iv = setInterval(fetchActive, 4000);
     return () => { cancelled = true; clearInterval(iv); };
   }, [user]);
 
@@ -353,7 +395,7 @@ export default function Farmer() {
                     </div>
                   </div>
                   <div className="space-y-1.5 max-h-[400px] overflow-y-auto pr-1">
-                    {(sweepResults || []).map((r, i) => (
+                    {(sweepResults || []).slice(0, 300).map((r, i) => (
                       <div key={i} className="p-2 rounded bg-muted/40 border border-border text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono truncate">{r.wallet}</span>
@@ -371,6 +413,11 @@ export default function Farmer() {
                         {r.error && <p className="text-[11px] text-destructive/80 mt-1 break-words">{r.error}</p>}
                       </div>
                     ))}
+                    {(sweepResults || []).length > 300 && (
+                      <p className="text-[11px] text-muted-foreground text-center pt-1">
+                        মোট {(sweepResults || []).length}টির মধ্যে প্রথম ৩০০টি দেখানো হচ্ছে।
+                      </p>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -388,7 +435,7 @@ export default function Farmer() {
               <CardContent className="space-y-4">
                 <div>
                   <label className="text-xs font-medium text-muted-foreground mb-1 block">
-                    প্রতি লাইনে একটি ঠিকানা বা প্রাইভেট কী দিন (সর্বোচ্চ ১০০০টি)
+                    প্রতি লাইনে একটি ঠিকানা বা প্রাইভেট কী দিন (১০,০০০+ দেওয়া যাবে)
                   </label>
                   <Textarea
                     value={checkInput}
@@ -399,13 +446,39 @@ export default function Farmer() {
                     disabled={checking}
                   />
                   <p className="text-[11px] text-muted-foreground mt-1">
-                    ঠিকানা অথবা প্রাইভেট কী দিয়ে ব্যালেন্স দেখা যাবে।
+                    ঠিকানা অথবা প্রাইভেট কী দিয়ে একসাথে ১০,০০০+ ব্যালেন্স দ্রুত দেখা যাবে।
                   </p>
                 </div>
-                <Button onClick={runBalanceCheck} disabled={checking} className="w-full">
-                  {checking ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
-                  {checking ? "দেখা হচ্ছে…" : "ব্যালেন্স দেখুন"}
-                </Button>
+                <div className="flex gap-2">
+                  <Button onClick={runBalanceCheck} disabled={checking} className="flex-1">
+                    {checking ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+                    {checking
+                      ? checkProgress
+                        ? `দেখা হচ্ছে… (${checkProgress.done}/${checkProgress.total})`
+                        : "দেখা হচ্ছে…"
+                      : "ব্যালেন্স দেখুন"}
+                  </Button>
+                  {checking && (
+                    <Button variant="destructive" onClick={() => { checkStopRef.stop = true; }}>
+                      <Square className="size-4" /> বন্ধ
+                    </Button>
+                  )}
+                </div>
+
+                {checking && checkProgress && checkProgress.total > 0 && (
+                  <div className="p-2.5 rounded bg-muted/40 border border-border">
+                    <div className="flex items-center justify-between text-xs mb-1.5">
+                      <span className="text-muted-foreground">চেক চলছে</span>
+                      <span className="font-mono">{checkProgress.done} / {checkProgress.total}</span>
+                    </div>
+                    <div className="h-2 w-full bg-muted rounded overflow-hidden">
+                      <div
+                        className="h-full bg-primary transition-all"
+                        style={{ width: `${(checkProgress.done / checkProgress.total) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {checkResults && (
                   <div className="space-y-3">
@@ -426,31 +499,61 @@ export default function Farmer() {
                       </div>
                     </div>
 
-                    <Button onClick={copyAddresses} variant="outline" size="sm" className="w-full">
-                      <Copy className="size-3.5" /> সব কপি addresses
-                    </Button>
-
-                    <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
-                      {checkResults.results.map((r, i) => (
-                        <div key={i} className="p-2 rounded bg-muted/40 border border-border text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono truncate flex items-center gap-1.5">
-                              <WalletIcon className="size-3 text-muted-foreground shrink-0" />
-                              {r.address || r.input.slice(0, 14) + "…"}
-                            </span>
-                            {r.balance !== undefined ? (
-                              <Badge variant="default" className="text-[10px] shrink-0">
-                                {Number(r.balance).toFixed(4)} CELO
-                              </Badge>
-                            ) : (
-                              <Badge variant="destructive" className="text-[10px] shrink-0">
-                                {r.error || "error"}
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button onClick={copyAddresses} variant="outline" size="sm">
+                        <Copy className="size-3.5" /> সব ঠিকানা কপি
+                      </Button>
+                      <Button onClick={copyNonZeroAddresses} variant="outline" size="sm">
+                        <Copy className="size-3.5" /> ব্যালেন্স &gt; ০ কপি
+                      </Button>
                     </div>
+
+                    <div className="flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setOnlyNonZero(v => !v)}
+                        className="text-primary hover:underline"
+                      >
+                        {onlyNonZero ? "সবগুলো দেখান" : "শুধু ব্যালেন্স > ০ দেখান"}
+                      </button>
+                      <span className="text-muted-foreground">
+                        {checkResults.results.filter(r => Number(r.balance || 0) > 0).length}টি ফান্ডেড
+                      </span>
+                    </div>
+
+                    {(() => {
+                      const filtered = onlyNonZero
+                        ? checkResults.results.filter(r => Number(r.balance || 0) > 0)
+                        : checkResults.results;
+                      return (
+                        <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+                          {filtered.slice(0, 300).map((r, i) => (
+                            <div key={i} className="p-2 rounded bg-muted/40 border border-border text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono truncate flex items-center gap-1.5">
+                                  <WalletIcon className="size-3 text-muted-foreground shrink-0" />
+                                  {r.address || r.input.slice(0, 14) + "…"}
+                                </span>
+                                {r.balance !== undefined ? (
+                                  <Badge variant="default" className="text-[10px] shrink-0">
+                                    {Number(r.balance).toFixed(4)} CELO
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="destructive" className="text-[10px] shrink-0">
+                                    {r.error || "error"}
+                                  </Badge>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                          {filtered.length > 300 && (
+                            <p className="text-[11px] text-muted-foreground text-center pt-1">
+                              মোট {filtered.length}টির মধ্যে প্রথম ৩০০টি দেখানো হচ্ছে—কপি বাটনে সব কপি হবে।
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </CardContent>

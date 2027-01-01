@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { useServerFn } from '@tanstack/react-start';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowDownToLine, ChevronLeft, ChevronRight, Clock3, ExternalLink, Loader2, Play, Plus, Square } from 'lucide-react';
@@ -9,9 +8,30 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Progress } from '@/components/ui/progress';
+import { auth } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
-import { createBaseEth, uploadBaseEth, startBaseEth, stopBaseEth, baseEthStatus } from '@/lib/baseEth.functions';
 import { baseEthAmount, baseEthKeys, baseEthReceiver, baseEthDurationMinutes, BASE_ETH_DEFAULT_AMOUNT, BASE_ETH_UPLOAD_CHUNK } from '@/lib/base-eth/rules';
+
+type BaseEthStatusResponse = {
+  job: { id: string; receiver: string; amount_text: string; status: string; total: number; created_at: string; finished_at: string | null } | null;
+  jobs: Array<{ id: string; status: string; created_at: string; total: number }>;
+  summary: { total: number; success: number; failed: number; pending: number; cancelled: number } | null;
+  collected: string;
+  items: Array<{ id: string; wallet_address: string; status: string; tx_hash: string | null; error_message: string | null }>;
+};
+
+async function baseEthApi<T>(payload: Record<string, unknown>): Promise<T> {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('আবার লগইন করুন');
+  const res = await fetch('/api/base-eth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json as T;
+}
 
 const labels:Record<string,string>={uploading:'কী জমা অসম্পূর্ণ',running:'ধাপে ধাপে ETH সংগ্রহ চলছে',stopping:'থামছে',stopped:'থেমেছে',completed:'শেষ হয়েছে',pending:'নির্ধারিত সময়ের অপেক্ষায়',processing:'পাঠানোর প্রস্তুতি',confirming:'পৌঁছানোর নিশ্চয়তার অপেক্ষায়',success:'ETH পৌঁছেছে',failed:'ব্যর্থ',cancelled:'বাতিল'};
 const bn=(value:number)=>value.toLocaleString('bn-BD');
@@ -23,8 +43,7 @@ export default function BaseEthCollect() {
  const [selected,setSelected]=useState<string>(),[fresh,setFresh]=useState(false),[page,setPage]=useState(0);
  const [uploaded,setUploaded]=useState(0),[uploadTotal,setUploadTotal]=useState(0),[confirm,setConfirm]=useState(false);
  const clientId=useRef<string|null>(null);
- const create=useServerFn(createBaseEth),save=useServerFn(uploadBaseEth),start=useServerFn(startBaseEth),stop=useServerFn(stopBaseEth),read=useServerFn(baseEthStatus);
- const query=useQuery({queryKey:['base-eth',user?.id,selected,page],queryFn:()=>read({data:{...(selected?{jobId:selected}:{}),page}}),enabled:!!user,refetchInterval:5000});
+ const query=useQuery({queryKey:['base-eth',user?.id,selected,page],queryFn:()=>baseEthApi<BaseEthStatusResponse>({action:'status',...(selected?{jobId:selected}:{}),page}),enabled:!!user,refetchInterval:5000});
  const job=fresh?null:query.data?.job;
  const summary=job?query.data?.summary:null;
  useEffect(()=>{setSelected(undefined);setFresh(false);setKeys('');clientId.current=null;setPage(0)},[user?.id]);
@@ -33,15 +52,15 @@ export default function BaseEthCollect() {
   const destination=baseEthReceiver(receiver);
   setUploadTotal(list.length);setUploaded(0);
   let id=job?.status==='uploading'?job.id:undefined;
-  if(!id){clientId.current=clientId.current ?? crypto.randomUUID();id=(await create({data:{clientId:clientId.current,receiver:destination,amount}})).id;}
+  if(!id){clientId.current=clientId.current ?? crypto.randomUUID();id=(await baseEthApi<{id:string}>({action:'create',clientId:clientId.current,receiver:destination,amount})).id;}
   setSelected(id);setFresh(false);
   for(let offset=0;offset<list.length;offset+=BASE_ETH_UPLOAD_CHUNK){
-   await save({data:{jobId:id,keys:list.slice(offset,offset+BASE_ETH_UPLOAD_CHUNK)}});
+   await baseEthApi({action:'upload',jobId:id,keys:list.slice(offset,offset+BASE_ETH_UPLOAD_CHUNK)});
    setUploaded(Math.min(list.length,offset+BASE_ETH_UPLOAD_CHUNK));
   }
-  await start({data:{jobId:id}});setKeys('');setConfirm(false);setPage(0);clientId.current=null;
+  await baseEthApi({action:'start',jobId:id});setKeys('');setConfirm(false);setPage(0);clientId.current=null;
  },onSuccess:async()=>{await queryClient.invalidateQueries({queryKey:['base-eth']});toast.success('ধাপে ধাপে ETH সংগ্রহ শুরু হয়েছে')},onError:(e)=>{toast.error(e instanceof Error?e.message:'জমা হয়নি; আবার চেষ্টা করুন');void queryClient.invalidateQueries({queryKey:['base-eth']})}});
- const halt=useMutation({mutationFn:async()=>{if(!job) return;await stop({data:{jobId:job.id}})},onSuccess:async()=>{setKeys('');setConfirm(false);clientId.current=null;await queryClient.invalidateQueries({queryKey:['base-eth']})},onError:()=>toast.error('থামানো যায়নি')});
+ const halt=useMutation({mutationFn:async()=>{if(!job) return;await baseEthApi({action:'stop',jobId:job.id})},onSuccess:async()=>{setKeys('');setConfirm(false);clientId.current=null;await queryClient.invalidateQueries({queryKey:['base-eth']})},onError:()=>toast.error('থামানো যায়নি')});
  const busy=run.isPending||halt.isPending;
  const inUpload=job?.status==='uploading';
  const showForm=!job||inUpload;

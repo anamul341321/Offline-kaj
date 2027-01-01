@@ -25,7 +25,8 @@ export const Route = createFileRoute("/api/gas-loader")({
         const wallets = Array.isArray(body.wallets)
           ? body.wallets.filter((w): w is string => typeof w === "string")
           : [];
-        const delayMs = Math.max(0, Math.min(15_000, Number(body.delay_ms ?? 3_000)));
+        const rawDelay = body.delay_ms === undefined || body.delay_ms === null ? 0 : Number(body.delay_ms);
+        const delayMs = Math.max(0, Math.min(15_000, Number.isFinite(rawDelay) ? rawDelay : 0));
         const batchName = typeof body.batch_name === "string" ? body.batch_name.trim() : "";
         const rawNet = body.network;
         const network: GasNetwork =

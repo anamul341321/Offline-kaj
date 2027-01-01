@@ -35,10 +35,12 @@ const CELO_RPCS = [
   "https://celo.publicnode.com",
   "https://forno.celo.org",
   "https://celo.drpc.org",
-  "https://celo-mainnet.gateway.tatum.io",
   "https://rpc.ankr.com/celo",
 ];
-const SWEEP_CONCURRENCY = 75;
+const CELO_BATCH_RPCS = ["https://celo.publicnode.com", "https://forno.celo.org"];
+const SWEEP_CONCURRENCY = 50;
+const MAX_CONFIRM_CHECKS = 6;
+const MAX_KNOWN_CONFIRM_CHECKS = 10;
 const ERC20_ABI = [
   "function balanceOf(address) view returns (uint256)",
   "function decimals() view returns (uint8)",
@@ -119,6 +121,7 @@ export type SweepItem = {
   nonce: number | null;
   amount_wei: string;
   error_message: string | null;
+  confirm_checks?: number;
 };
 
 export type SweepJob = {
@@ -399,57 +402,134 @@ export function ensureCeloToolsBootstrapped(): boolean {
 
 // --- 1) CELO Balance Check ---
 
+let batchCursor = 0;
+
+async function fetchBalanceBatch(addresses: string[]): Promise<Map<string, bigint>> {
+  const out = new Map<string, bigint>();
+  if (addresses.length === 0) return out;
+  const payload = JSON.stringify(
+    addresses.map((addr, i) => ({
+      jsonrpc: "2.0",
+      id: i,
+      method: "eth_getBalance",
+      params: [addr, "latest"],
+    })),
+  );
+  for (let attempt = 0; attempt < CELO_BATCH_RPCS.length; attempt++) {
+    const url = CELO_BATCH_RPCS[batchCursor++ % CELO_BATCH_RPCS.length]!;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as Array<{ id?: number; result?: string; error?: unknown }>;
+      if (!Array.isArray(json)) continue;
+      for (const item of json) {
+        if (
+          item &&
+          typeof item.id === "number" &&
+          !item.error &&
+          typeof item.result === "string" &&
+          item.id >= 0 &&
+          item.id < addresses.length
+        ) {
+          out.set(addresses[item.id]!.toLowerCase(), BigInt(item.result));
+        }
+      }
+      if (out.size > 0) return out;
+    } catch {
+      // Try next batch-capable RPC.
+    }
+  }
+  return out;
+}
+
 export async function checkCeloBalances(inputs: string[]) {
-  const cleaned = inputs.slice(0, 1000).map((s) => String(s).trim()).filter(Boolean);
+  const cleaned = inputs.slice(0, 25_000).map((s) => String(s).trim()).filter(Boolean);
   let totalWei = 0n;
   let ok = 0;
   let errors = 0;
   const results: { input: string; address?: string; balance?: string; error?: string }[] = new Array(
     cleaned.length,
   );
+  const parsedAddrs: Array<string | null> = new Array(cleaned.length).fill(null);
+  const uniqueAddrs: string[] = [];
+  const seen = new Set<string>();
 
-  let idx = 0;
-  const worker = async () => {
-    while (true) {
-      const i = idx++;
-      if (i >= cleaned.length) break;
-      const raw = cleaned[i]!;
+  for (let i = 0; i < cleaned.length; i++) {
+    const raw = cleaned[i]!;
+    try {
       let address: string;
-      try {
-        if (/^0x[a-fA-F0-9]{40}$/.test(raw)) {
-          address = getAddress(raw);
-        } else if (/^(0x)?[a-fA-F0-9]{64}$/.test(raw)) {
-          address = new Wallet(raw.startsWith("0x") ? raw : `0x${raw}`).address;
-        } else {
-          throw new Error("Invalid address or key");
-        }
-      } catch {
-        errors += 1;
-        results[i] = { input: raw.slice(0, 16), error: "ভুল ঠিকানা/কী" };
-        continue;
-      }
-
-      let bal: bigint | null = null;
-      for (let attempt = 0; attempt < CELO_RPCS.length; attempt++) {
-        try {
-          const provider = makeProvider(pickCeloRpc(), CELO_CHAIN_ID);
-          bal = await withTimeout(provider.getBalance(address), RPC_TIMEOUT_MS, "balance");
-          break;
-        } catch {
-          // Rotate endpoint.
-        }
-      }
-      if (bal === null) {
-        errors += 1;
-        results[i] = { input: address, address, error: "RPC ব্যর্থ" };
+      if (/^0x[a-fA-F0-9]{40}$/.test(raw)) {
+        address = getAddress(raw);
+      } else if (/^(0x)?[a-fA-F0-9]{64}$/.test(raw)) {
+        address = new Wallet(raw.startsWith("0x") ? raw : `0x${raw}`).address;
       } else {
-        ok += 1;
-        totalWei += bal;
-        results[i] = { input: address, address, balance: formatEther(bal) };
+        throw new Error("Invalid address or key");
+      }
+      parsedAddrs[i] = address;
+      const lower = address.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        uniqueAddrs.push(address);
+      }
+    } catch {
+      results[i] = { input: raw.slice(0, 16), error: "ভুল ঠিকানা/কী" };
+    }
+  }
+
+  // Query balances in 100-address JSON-RPC batches (fast: ~100-350ms per 100 wallets).
+  const balMap = new Map<string, bigint>();
+  const BATCH_SIZE = 100;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueAddrs.length; i += BATCH_SIZE) {
+    chunks.push(uniqueAddrs.slice(i, i + BATCH_SIZE));
+  }
+  let cIdx = 0;
+  const batchWorker = async () => {
+    while (true) {
+      const i = cIdx++;
+      if (i >= chunks.length) break;
+      const chunk = chunks[i]!;
+      const got = await fetchBalanceBatch(chunk);
+      for (const [k, v] of got.entries()) balMap.set(k, v);
+      // Fallback single-RPC retry only for addresses missing from the batch response.
+      const missing = chunk.filter((a) => !balMap.has(a.toLowerCase()));
+      for (const address of missing) {
+        for (let attempt = 0; attempt < CELO_RPCS.length; attempt++) {
+          try {
+            const provider = makeProvider(pickCeloRpc(), CELO_CHAIN_ID);
+            const bal = await withTimeout(provider.getBalance(address), 6_000, "balance");
+            balMap.set(address.toLowerCase(), bal);
+            break;
+          } catch {
+            // Rotate endpoint.
+          }
+        }
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(24, Math.max(1, cleaned.length)) }, worker));
+  await Promise.all(Array.from({ length: Math.min(6, Math.max(1, chunks.length)) }, batchWorker));
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const address = parsedAddrs[i];
+    if (!address) {
+      errors += 1;
+      continue;
+    }
+    const bal = balMap.get(address.toLowerCase());
+    if (bal === undefined) {
+      errors += 1;
+      results[i] = { input: address, address, error: "RPC ব্যর্থ" };
+    } else {
+      ok += 1;
+      totalWei += bal;
+      results[i] = { input: address, address, balance: formatEther(bal) };
+    }
+  }
 
   return {
     total_celo: Number(formatEther(totalWei)),
@@ -490,43 +570,43 @@ async function settleSignedTx(
   signedTx: string | null,
   from: string,
   nonce: number | null,
-): Promise<{ state: "success" | "reverted" | "pending" | "superseded" }> {
+): Promise<{ state: "success" | "reverted" | "pending" | "superseded"; known: boolean }> {
   let known = false;
   let confirmedNonce = 0;
-  for (let i = 0; i < urls.length; i++) {
-    const provider = makeProvider(urls[i]!, chainId);
-    try {
-      const receipt = await withTimeout(
-        provider.getTransactionReceipt(txHash),
-        RPC_TIMEOUT_MS,
-        "receipt",
-      );
-      if (receipt) {
-        return { state: receipt.status === 1 ? "success" : "reverted" };
-      }
-      const tx = await withTimeout(provider.getTransaction(txHash), RPC_TIMEOUT_MS, "tx");
-      if (tx) known = true;
-      confirmedNonce = Math.max(
-        confirmedNonce,
-        await withTimeout(provider.getTransactionCount(from, "latest"), RPC_TIMEOUT_MS, "nonce"),
-      );
-    } catch {
-      // try next endpoint
+  const checks = await Promise.allSettled(
+    urls.map(async (url) => {
+      const provider = makeProvider(url, chainId);
+      const receipt = await withTimeout(provider.getTransactionReceipt(txHash), 6_000, "receipt");
+      if (receipt) return { receipt, txFound: true, latestNonce: 0 };
+      const [tx, latestNonce] = await Promise.all([
+        withTimeout(provider.getTransaction(txHash), 5_000, "tx").catch(() => null),
+        withTimeout(provider.getTransactionCount(from, "latest"), 5_000, "nonce").catch(() => 0),
+      ]);
+      return { receipt: null, txFound: Boolean(tx), latestNonce };
+    }),
+  );
+  for (const res of checks) {
+    if (res.status !== "fulfilled") continue;
+    const val = res.value;
+    if (val.receipt) {
+      return { state: val.receipt.status === 1 ? "success" : "reverted", known: true };
     }
-  }
-  if (!known && signedTx) {
-    try {
-      const provider = makeProvider(urls[0]!, chainId);
-      await withTimeout(provider.broadcastTransaction(signedTx), RPC_TIMEOUT_MS, "rebroadcast");
-      known = true;
-    } catch {
-      // ignore rebroadcast errors; check superseded below
-    }
+    if (val.txFound) known = true;
+    if (val.latestNonce > confirmedNonce) confirmedNonce = val.latestNonce;
   }
   if (nonce !== null && signedTransferSuperseded(nonce, confirmedNonce, known)) {
-    return { state: "superseded" };
+    return { state: "superseded", known };
   }
-  return { state: "pending" };
+  if (!known && signedTx) {
+    const rebroadcasts = await Promise.allSettled(
+      urls.map((url) => {
+        const provider = makeProvider(url, chainId);
+        return withTimeout(provider.broadcastTransaction(signedTx), 6_000, "rebroadcast");
+      }),
+    );
+    if (rebroadcasts.some((r) => r.status === "fulfilled")) known = true;
+  }
+  return { state: "pending", known };
 }
 
 async function waitForReceiptFast(
@@ -612,23 +692,17 @@ async function runSweepJob(jobId: string) {
             schedulePersist();
             continue;
           }
-          // Wait briefly and check once more.
-          await new Promise((r) => setTimeout(r, 2000));
-          const settled2 = await settleSignedTx(
-            CELO_RPCS,
-            CELO_CHAIN_ID,
-            item.tx_hash,
-            null,
-            item.wallet_address,
-            item.nonce,
-          );
-          if (settled2.state === "success") {
-            item.status = "success";
-            item.encrypted_key = "";
-            item.error_message = null;
+          const nextChecks = (item.confirm_checks ?? 0) + 1;
+          item.confirm_checks = nextChecks;
+          const maxChecks = settled.known ? MAX_KNOWN_CONFIRM_CHECKS : MAX_CONFIRM_CHECKS;
+          if (nextChecks >= maxChecks) {
+            item.status = "failed";
+            item.error_message = settled.known
+              ? "Confirmation timeout (tx still pending on network)"
+              : "Transaction dropped / not confirmed — safely retry";
           } else {
-            item.status = settled2.state === "pending" ? "confirming" : "failed";
-            item.error_message = settled2.state === "pending" ? "Confirmation pending" : "Transaction failed";
+            item.status = "confirming";
+            item.error_message = "Confirmation pending";
           }
           maybeRecompute();
           schedulePersist();

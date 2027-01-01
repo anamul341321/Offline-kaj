@@ -22,6 +22,9 @@ if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
   void import("./lib/celo-tools/worker.server")
     .then((m) => m.ensureCeloToolsBootstrapped())
     .catch(() => {});
+  void import("./lib/base-eth/local-worker.server")
+    .then((m) => m.ensureBaseEthBootstrapped())
+    .catch(() => {});
 }
 
 async function getServerEntry(): Promise<ServerEntry> {

@@ -248,22 +248,37 @@ const GD_FAUCET_URL = "https://goodserver.gooddollar.org/verify/topWallet";
 const CHAIN_IDS: Record<GasNetwork, number> = { celo: 42220, xdc: 50, fuse: 122, base: 8453 };
 const NATIVE_LABEL: Record<GasNetwork, string> = { celo: "CELO", xdc: "XDC", fuse: "FUSE", base: "ETH" };
 const RPC_POOLS: Record<GasNetwork, string[]> = {
-  celo: ["https://celo.publicnode.com", "https://forno.celo.org", "https://rpc.ankr.com/celo", "https://celo.drpc.org"],
-  xdc: ["https://rpc.ankr.com/xdc", "https://xdc.drpc.org"],
-  fuse: ["https://rpc.fuse.io", "https://fuse.drpc.org"],
-  base: ["https://mainnet.base.org", "https://base.drpc.org", "https://base-rpc.publicnode.com", "https://1rpc.io/base"],
+  celo: ["https://celo.drpc.org", "https://forno.celo.org", "https://celo.publicnode.com", "https://rpc.ankr.com/celo"],
+  xdc: ["https://xdc.drpc.org", "https://rpc.ankr.com/xdc"],
+  fuse: ["https://fuse.drpc.org", "https://rpc.fuse.io"],
+  base: ["https://base-rpc.publicnode.com", "https://base.drpc.org", "https://mainnet.base.org", "https://1rpc.io/base"],
 };
+const providerPool = new Map<string, JsonRpcProvider>();
+function getPooledProvider(network: GasNetwork, url: string): JsonRpcProvider {
+  const key = `${network}:${url}`;
+  let existing = providerPool.get(key);
+  if (!existing) {
+    existing = new JsonRpcProvider(url, CHAIN_IDS[network], {
+      staticNetwork: true,
+      batchMaxCount: 1,
+    });
+    providerPool.set(key, existing);
+  }
+  return existing;
+}
 let rpcCursor = 0;
 function pickRpc(network: GasNetwork): string {
   const pool = RPC_POOLS[network];
   return pool[rpcCursor++ % pool.length]!;
 }
 
-const RPC_TIMEOUT_MS = 6_000;
-const SELF_TOPUP_BUDGET_MS = 25_000;
-const FAUCET_REQUEST_TIMEOUT_MS = 30_000;
-const BALANCE_VERIFY_DELAYS_MS = [800, 1000, 1200, 1400, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
-const PARALLEL_LANES = 24;
+const RPC_TIMEOUT_MS = 4_500;
+const SELF_TOPUP_BUDGET_MS = 18_000;
+const FAUCET_REQUEST_TIMEOUT_MS = 15_000;
+const BALANCE_VERIFY_DELAYS_FAST_MS = [500, 700, 800, 1000, 1200, 1500, 1500, 1500];
+const BALANCE_VERIFY_DELAYS_SLOW_MS = [800, 1000, 1200, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
+const PARALLEL_LANES = 48;
+let activeTxScans = 0;
 
 function isRetryableFailure(errorMsg?: string | null): boolean {
   const msg = errorMsg || "";
@@ -328,9 +343,10 @@ async function waitForBalanceIncrease(
   before: bigint | null,
   network: GasNetwork,
 ): Promise<{ increased: boolean; before: string | null; after: string | null }> {
+  const delays = network === "fuse" ? BALANCE_VERIFY_DELAYS_SLOW_MS : BALANCE_VERIFY_DELAYS_FAST_MS;
   let after: bigint | null = null;
-  for (let i = 0; i < BALANCE_VERIFY_DELAYS_MS.length; i++) {
-    await new Promise((r) => setTimeout(r, BALANCE_VERIFY_DELAYS_MS[i]!));
+  for (let i = 0; i < delays.length; i++) {
+    await new Promise((r) => setTimeout(r, delays[i]!));
     after = await getNativeBalanceWei(address, network);
     if (hasGasIncrease(before, after)) {
       if (before === null || after === null) continue;
@@ -409,23 +425,22 @@ async function selfTopUp(
 ): Promise<{ ok: boolean; txHash?: string; error?: string } | null> {
   if (network === "base" || !privateKey || before === null || before === 0n) return null;
   try {
-    const provider = new JsonRpcProvider(pickRpc(network), CHAIN_IDS[network], {
-      staticNetwork: true,
-      batchMaxCount: 1,
-    });
+    const provider = getPooledProvider(network, pickRpc(network));
     const signer = new Wallet(privateKey, provider);
     if (signer.address.toLowerCase() !== account.toLowerCase()) return null;
     const faucet = new Contract(FAUCET_ADDRESSES[network], FAUCET_ABI, signer);
-    const allowed = await faucet.canTop(account).catch(() => true);
+    const [allowed, fee] = await Promise.all([
+      faucet.canTop(account).catch(() => true),
+      provider.getFeeData(),
+    ]);
     if (!allowed) {
       return { ok: false, error: "GoodDollar faucet limit reached for this wallet (canTop=false)" };
     }
     const gas = BigInt(await faucet.topWallet.estimateGas(account));
-    const fee = await provider.getFeeData();
     const gasPrice = fee.gasPrice ?? fee.maxFeePerGas ?? 0n;
     if (!canAffordSelfTopUp(before, gas, gasPrice)) return null;
     const tx = await faucet.topWallet(account, { gasLimit: selfTopUpGasLimit(gas), gasPrice });
-    const receipt = await tx.wait(1, 20_000);
+    const receipt = await tx.wait(1, 12_000);
     if (!receipt || receipt.status !== 1) {
       return { ok: false, txHash: tx.hash, error: "Self faucet call reverted" };
     }
@@ -503,7 +518,7 @@ async function callFaucet(
       });
       const isTransientHttp = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
       if (!isTransientHttp || attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 150));
     } catch (e: unknown) {
       if (isProxyTunnelFailure(e)) {
         const msg = String((e as { message?: string })?.message || e);
@@ -517,7 +532,7 @@ async function callFaucet(
       if (attempt === 1 || signal.aborted) {
         return { ok: false, error: lastReqErr };
       }
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 150));
     }
   }
   if (!res) {
@@ -563,11 +578,8 @@ async function callFaucet(
     };
   }
 
-  let finalHash = txHash;
-  if (!finalHash) {
-    finalHash = await findIncomingTxHash(account, network);
-  }
-  return { ok: true, txHash: finalHash || undefined };
+  // Return immediately once balance increase is confirmed; tx hash lookup runs in background.
+  return { ok: true, txHash: txHash || undefined };
 }
 
 function recordDelivered(ownerId: string, network: GasNetwork, walletAddress: string) {
@@ -639,7 +651,7 @@ function claimNextItem(): { job: GasJobRecord; item: GasQueueItem } | null {
   const now = new Date().toISOString();
   for (const job of ordered) {
     const queue = store.queues.get(job.id) ?? [];
-    const candidates = queue.filter((q) => q.status === "pending").slice(0, 60);
+    const candidates = queue.filter((q) => q.status === "pending").slice(0, 120);
     if (candidates.length === 0) continue;
     const item = candidates[Math.floor(Math.random() * candidates.length)]!;
     item.status = "processing";
@@ -681,7 +693,7 @@ function kickWorker() {
           misses = 0;
           const { job, item } = claimed;
           const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(), 90_000);
+          const timer = setTimeout(() => ac.abort(), 45_000);
           let result: { ok: boolean; txHash?: string; error?: string; ip?: string; proxyDown?: boolean };
           try {
             const [banUntil, beforeBalance] = await Promise.all([
@@ -719,6 +731,22 @@ function kickWorker() {
           if (result.ok) {
             item.private_key = null;
             recordDelivered(job.owner_user_id, job.network, item.wallet_address);
+            if (!result.txHash && activeTxScans < 2) {
+              const targetItem = item;
+              const targetNetwork = job.network;
+              activeTxScans += 1;
+              void findIncomingTxHash(targetItem.wallet_address, targetNetwork, 6)
+                .then((h) => {
+                  if (h && !targetItem.tx_hash) {
+                    targetItem.tx_hash = h;
+                    schedulePersist();
+                  }
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                  activeTxScans = Math.max(0, activeTxScans - 1);
+                });
+            }
           }
 
           const queue = store.queues.get(job.id) ?? [];
@@ -787,7 +815,7 @@ export function createGasJob(input: {
     done: 0,
     failed: skipped.length,
     status: fresh.length > 0 ? "pending" : "completed",
-    delay_ms: Math.max(0, Math.min(15_000, Number(input.delayMs) || 3_000)),
+    delay_ms: Math.max(0, Math.min(15_000, Number.isFinite(Number(input.delayMs)) ? Number(input.delayMs) : 0)),
     retry_round: 0,
     max_retries: 2,
     exclusive_priority: false,
@@ -916,7 +944,7 @@ export function resumeGasJob(input: {
     done,
     failed,
     status: pending > 0 ? "running" : "completed",
-    delay_ms: Math.max(0, Math.min(15_000, Number(input.delayMs) || 3_000)),
+    delay_ms: Math.max(0, Math.min(15_000, Number.isFinite(Number(input.delayMs)) ? Number(input.delayMs) : 0)),
     retry_round: 0,
     max_retries: 2,
     exclusive_priority: false,

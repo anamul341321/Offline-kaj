@@ -166,7 +166,7 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
   const [parsing, setParsing] = useState(false);
   const [parsed, setParsed] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<string[]>([]);
-  const [delaySec, setDelaySec] = useState(fixedNetwork ? 1 : 3);
+  const [delaySec, setDelaySec] = useState(0);
   const [batchName, setBatchName] = useState("");
   const [network, setNetwork] = useState<GasNetwork>(fixedNetwork ?? "celo");
   const [networkLoaded, setNetworkLoaded] = useState(false);
@@ -1291,7 +1291,7 @@ const GasLoader = ({ fixedNetwork }: { fixedNetwork?: "base" } = {}) => {
                   <Slider
                     value={[delaySec]}
                     onValueChange={(v) => setDelaySec(v[0])}
-                    min={1}
+                    min={0}
                     max={10}
                     step={1}
                   />
